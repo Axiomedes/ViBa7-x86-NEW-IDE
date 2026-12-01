@@ -19,13 +19,133 @@ namespace ViBa7.IDE.Execution;
 /// </summary>
 public partial class LiveFormWindow : Window
 {
+    private static readonly List<LiveFormWindow> _openLiveWindows = new();
     private readonly FormDesignModel _model;
     private readonly LiveExecutionHost _host;
     private readonly LiveFormProxy _formProxy;
     private readonly List<DispatcherTimer> _activeTimers = new();
+    private readonly List<DispatcherTimer> _pausedTimers = new();
     private readonly List<IDisposable> _disposableRuntimeHosts = new();
     private readonly Dictionary<string, DispatcherTimer> _controlTimers = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<FormDesignerControl, VbUserControlInstance> _userControlInstances = new();
     private readonly Func<string, FormDesignModel?>? _userControlResolver;
+
+    public static IReadOnlyList<LiveFormWindow> OpenLiveWindows
+    {
+        get
+        {
+            lock (_openLiveWindows)
+            {
+                return _openLiveWindows.ToList();
+            }
+        }
+    }
+
+    public static void PauseAllActiveForms()
+    {
+        List<LiveFormWindow> windows;
+        lock (_openLiveWindows)
+        {
+            windows = _openLiveWindows.ToList();
+        }
+
+        foreach (var win in windows)
+        {
+            try
+            {
+                if (win.Dispatcher.CheckAccess())
+                {
+                    win.PauseProcessesInternal();
+                }
+                else
+                {
+                    win.Dispatcher.Invoke(() => win.PauseProcessesInternal());
+                }
+            }
+            catch { }
+        }
+    }
+
+    public static void ResumeAllActiveForms()
+    {
+        List<LiveFormWindow> windows;
+        lock (_openLiveWindows)
+        {
+            windows = _openLiveWindows.ToList();
+        }
+
+        foreach (var win in windows)
+        {
+            try
+            {
+                if (win.Dispatcher.CheckAccess())
+                {
+                    win.ResumeProcessesInternal();
+                }
+                else
+                {
+                    win.Dispatcher.Invoke(() => win.ResumeProcessesInternal());
+                }
+            }
+            catch { }
+        }
+    }
+
+    private void PauseProcessesInternal()
+    {
+        // 1. Pausar todos los temporizadores activos para congelar procesos periódicos
+        foreach (var timer in _activeTimers)
+        {
+            if (timer.IsEnabled)
+            {
+                timer.Stop();
+                if (!_pausedTimers.Contains(timer))
+                {
+                    _pausedTimers.Add(timer);
+                }
+            }
+        }
+
+        // 2. Deshabilitar interactividad del árbol visual WPF y activar Ambient.UIDead = True
+        IsEnabled = false;
+        foreach (var ucInst in _userControlInstances.Values)
+        {
+            ucInst.Ambient.IsBreakMode = true;
+            ucInst.NotifyAmbientChanged("UIDead");
+        }
+
+        // 3. Deshabilitar la ventana Win32 nativa y sus controles hijos ActiveX
+        var helper = new System.Windows.Interop.WindowInteropHelper(this);
+        if (helper.Handle != IntPtr.Zero)
+        {
+            ViBa7.ActiveXHost.Native.Ole32Interop.EnableWindow(helper.Handle, false);
+        }
+    }
+
+    private void ResumeProcessesInternal()
+    {
+        // 1. Re-habilitar la ventana Win32 nativa
+        var helper = new System.Windows.Interop.WindowInteropHelper(this);
+        if (helper.Handle != IntPtr.Zero)
+        {
+            ViBa7.ActiveXHost.Native.Ole32Interop.EnableWindow(helper.Handle, true);
+        }
+
+        // 2. Re-habilitar interactividad WPF y restaurar Ambient.UIDead = False
+        IsEnabled = true;
+        foreach (var ucInst in _userControlInstances.Values)
+        {
+            ucInst.Ambient.IsBreakMode = false;
+            ucInst.NotifyAmbientChanged("UIDead");
+        }
+
+        // 3. Reanudar temporizadores que estaban previamente activos
+        foreach (var timer in _pausedTimers)
+        {
+            timer.Start();
+        }
+        _pausedTimers.Clear();
+    }
 
     public LiveFormProxy FormProxy => _formProxy;
 
@@ -41,6 +161,11 @@ public partial class LiveFormWindow : Window
         _host = host ?? throw new ArgumentNullException(nameof(host));
         _userControlResolver = userControlResolver;
         _formProxy = new LiveFormProxy(_model, this);
+
+        lock (_openLiveWindows)
+        {
+            _openLiveWindows.Add(this);
+        }
 
         if (_model.IsUserControl)
         {
@@ -69,6 +194,15 @@ public partial class LiveFormWindow : Window
         {
             _host.LoadSourceCode(sourceCode, _model.Name);
         }
+
+        SourceInitialized += (_, _) =>
+        {
+            var helper = new System.Windows.Interop.WindowInteropHelper(this);
+            if (helper.Handle != IntPtr.Zero)
+            {
+                GdiBackedSurface.EnsureGdiSafePatchChild(helper.Handle);
+            }
+        };
 
         BuildControls();
         WireEvents();
@@ -101,9 +235,73 @@ public partial class LiveFormWindow : Window
             };
             Canvas.SetLeft(ucBorder, 20);
             Canvas.SetTop(ucBorder, 20);
+
+            var ucRootGrid = new Grid { ClipToBounds = true, Background = Brushes.Transparent };
+            var surfaceImage = new Image
+            {
+                Stretch = Stretch.Fill,
+                SnapsToDevicePixels = true,
+                IsHitTestVisible = false
+            };
+            RenderOptions.SetBitmapScalingMode(surfaceImage, BitmapScalingMode.NearestNeighbor);
+            var drawCanvas = new Canvas { ClipToBounds = true, Background = Brushes.Transparent, IsHitTestVisible = false };
             var innerCanvas = new Canvas { ClipToBounds = true, Background = Brushes.Transparent };
-            ucBorder.Child = innerCanvas;
+            ucRootGrid.Children.Add(surfaceImage);
+            ucRootGrid.Children.Add(drawCanvas);
+            ucRootGrid.Children.Add(innerCanvas);
+            ucBorder.Child = ucRootGrid;
             FormCanvas.Children.Add(ucBorder);
+
+            var dummyInstance = new FormDesignerControl
+            {
+                Name = _model.Name,
+                TypeName = "VB.UserControl",
+                Width = _model.ClientWidth,
+                Height = _model.ClientHeight,
+                BackColorHex = _model.BackColorHex,
+                ForeColorHex = _model.ForeColorHex,
+                Font = _model.Font
+            };
+            var surface = new VbUserControlSurfaceProxy(dummyInstance, _model, isRuntime: true);
+            _disposableRuntimeHosts.Add(surface);
+            _host.Context.SetVariable("UserControl", VbValue.FromObject(surface));
+            _host.Context.SetVariable("Me", VbValue.FromObject(surface));
+            _host.Context.ImplicitTarget = surface;
+            _host.Context.SetVariable("Ambient", VbValue.FromObject(surface.AmbientProvider));
+            _host.Context.SetVariable("Extender", VbValue.FromObject(surface.ExtenderObject));
+
+            bool isTestPainting = false;
+            surface.OnRefreshRequested = () =>
+            {
+                if (isTestPainting) return;
+                isTestPainting = true;
+                try
+                {
+                    if (!surface.AutoRedraw)
+                    {
+                        surface.DrawCommands.Clear();
+                        surface.PrepareSurfaceForPaint();
+                    }
+                    if (_host.HasProcedure("UserControl_Paint", _model.Name))
+                    {
+                        _host.InvokeProcedure("UserControl_Paint", _model.Name);
+                    }
+                    surface.CaptureRenderedSurface();
+
+                    if (surface.BackStyle == 0) ucBorder.Background = Brushes.Transparent;
+                    else if (!string.IsNullOrWhiteSpace(surface.BackColorHex))
+                        ucBorder.Background = VbColorHelper.ToBrush(surface.BackColorHex, SystemColors.ControlBrush);
+
+                    surfaceImage.Source = ControlVisualRenderer.CreateSurfaceBitmapSource(surface);
+                    drawCanvas.Children.Clear();
+                    if (!surface.HasRenderedBitmap && surface.DrawCommands.Count > 0)
+                        ControlVisualRenderer.RenderCapturedDrawCommands(drawCanvas, surface.DrawCommands);
+                }
+                finally
+                {
+                    isTestPainting = false;
+                }
+            };
 
             foreach (var ctrl in _model.Children)
             {
@@ -158,7 +356,7 @@ public partial class LiveFormWindow : Window
 
             parentCanvas.Children.Add(visual);
 
-            var proxy = new LiveControlProxy(ctrl, visual);
+            var proxy = new LiveControlProxy(ctrl, visual, userControlInstance: _userControlInstances.GetValueOrDefault(ctrl));
             RegisterControlWithContext(ctrl, proxy);
 
             // Si es un contenedor, obtener su lienzo interno para añadir sus hijos
@@ -221,9 +419,16 @@ public partial class LiveFormWindow : Window
         {
             return c1;
         }
-        if (visual is Border b && b.Child is Canvas c2)
+        if (visual is Border b)
         {
-            return c2;
+            if (b.Child is Canvas c2)
+            {
+                return c2;
+            }
+            if (b.Child is Grid g && g.Tag is Canvas hostedCanvas)
+            {
+                return hostedCanvas;
+            }
         }
         if (visual is Canvas c3)
         {
@@ -282,7 +487,14 @@ public partial class LiveFormWindow : Window
         string? parentControlPrefix = null)
     {
         // 1. Si es un UserControl registrado o resuelto, componerlo en vivo a partir de su definición .ctl
+        var fallbackUcModel = ControlVisualRenderer.UserControlModelResolver?.Invoke(ctrl.TypeName);
+        if (fallbackUcModel != null && _userControlResolver == null)
+        {
+            ctrl.IsUnresolved = false;
+            return CreateLiveUserControlVisual(ctrl, fallbackUcModel);
+        }
         if (_userControlResolver != null)
+
         {
             string shortName = ctrl.TypeName.Contains('.')
                 ? ctrl.TypeName.Substring(ctrl.TypeName.LastIndexOf('.') + 1)
@@ -661,6 +873,15 @@ public partial class LiveFormWindow : Window
                                 }
                             });
                         };
+
+                        // Fallback reactivo si el control es sin ventana o si el usuario hace clic sobre el contenedor
+                        axRtHost.PreviewMouseLeftButtonDown += (s, e) =>
+                        {
+                            if (ctrl.Enabled && (axRtHost.AxControl.IsWindowless || e.OriginalSource == axRtHost))
+                            {
+                                DispatchEvent(e.ClickCount == 2 ? "DblClick" : "Click");
+                            }
+                        };
                     }
                     else
                     {
@@ -689,120 +910,257 @@ public partial class LiveFormWindow : Window
 
     private FrameworkElement CreateLiveUserControlVisual(FormDesignerControl ctrl, FormDesignModel ucModel)
     {
+        string? containerBackHex = ctrl.ParentControl?.BackColorHex ?? _model.BackColorHex;
+        string? containerForeHex = ctrl.ParentControl?.ForeColorHex ?? _model.ForeColorHex;
+        var containerFont = ctrl.ParentControl?.Font ?? _model.Font;
+
+        var ucInstance = new VbUserControlInstance(
+            ctrl,
+            ucModel,
+            isRuntime: true,
+            containerBackColorHex: containerBackHex,
+            containerForeColorHex: containerForeHex,
+            containerFont: containerFont);
+
+        _userControlInstances[ctrl] = ucInstance;
+        _disposableRuntimeHosts.Add(ucInstance);
+
         var ucBorder = new Border
         {
-            Background = VbColorHelper.ToBrush(ctrl.BackColorHex ?? ucModel.BackColorHex, SystemColors.ControlBrush),
+            Background = ucInstance.Surface.BackStyle == 0
+                ? Brushes.Transparent
+                : VbColorHelper.ToBrush(ctrl.BackColorHex ?? ucModel.BackColorHex, SystemColors.ControlBrush),
             BorderBrush = new SolidColorBrush(Color.FromRgb(140, 140, 140)),
-            BorderThickness = new Thickness(ctrl.BorderStyle == 0 ? 0 : 1),
+            BorderThickness = new Thickness((ctrl.BorderStyle ?? ucInstance.Surface.BorderStyle) == 0 ? 0 : 1),
             ClipToBounds = true,
             Visibility = ctrl.Visible ? Visibility.Visible : Visibility.Hidden,
             IsEnabled = ctrl.Enabled
         };
 
-        var ucCanvas = new Canvas
+        var ucRootGrid = new Grid
         {
             ClipToBounds = true,
             Background = Brushes.Transparent
         };
-        ucBorder.Child = ucCanvas;
 
-        // Ambient y Extender específicos para esta instancia de UserControl
-        var ambient = new VbUserControlAmbient(isUserMode: true, displayName: ctrl.Name);
-        var extender = new VbUserControlExtender(ctrl);
-        _host.Context.SetVariable("Ambient", VbValue.FromObject(ambient));
-        _host.Context.SetVariable("Extender", VbValue.FromObject(extender));
-
-        // 1. Inicialización
-        _host.Context.ActiveControlInstanceName = ctrl.Name;
-        _host.InvokeProcedure("UserControl_Initialize", ucModel.Name);
-        _host.InvokeProcedure($"{ctrl.Name}_Initialize", _model.Name);
-
-        // 2. Persistencia PropertyBag: ReadProperties o InitProperties
-        if (ctrl.CustomProperties.Count > 0 || ctrl.BinaryProperties.Count > 0)
+        var surfaceImage = new Image
         {
-            var propBag = new VbPropertyBagRuntime();
-            foreach (var cp in ctrl.CustomProperties)
-            {
-                propBag.SetPropertyDirect(cp.Name, VbValue.FromString(cp.Value));
-            }
-            foreach (var bp in ctrl.BinaryProperties)
-            {
-                propBag.SetPropertyDirect(bp.Key, VbValue.FromObject(bp.Value));
-            }
-            _host.Context.SetVariable("PropBag", VbValue.FromObject(propBag));
-            _host.InvokeProcedure("UserControl_ReadProperties", ucModel.Name, VbValue.FromObject(propBag));
-        }
-        else
-        {
-            _host.InvokeProcedure("UserControl_InitProperties", ucModel.Name);
-        }
+            Stretch = Stretch.Fill,
+            SnapsToDevicePixels = true,
+            IsHitTestVisible = false
+        };
+        RenderOptions.SetBitmapScalingMode(surfaceImage, BitmapScalingMode.NearestNeighbor);
 
-        // 3. Resize y Show inicial
-        _host.InvokeProcedure("UserControl_Resize", ucModel.Name);
-        _host.InvokeProcedure("UserControl_Show", ucModel.Name);
-        _host.InvokeProcedure("UserControl_Paint", ucModel.Name);
-
-        // Construir cada control constitutivo del UserControl dentro de su lienzo
-        if (ucModel.Children.Count == 0)
+        var drawCmdCanvas = new Canvas
         {
-            // UserControl sin controles constitutivos (dibujado por código, GDI o skins)
-            var genericVisual = ControlVisualRenderer.CreateRuntimeVisual(ctrl);
-            if (genericVisual != null)
-            {
-                genericVisual.IsHitTestVisible = false;
-                ucCanvas.Children.Add(genericVisual);
-            }
-        }
-        else
-        {
-            foreach (var child in ucModel.Children)
-            {
-                if (child.TypeName.Equals("VB.Menu", StringComparison.OrdinalIgnoreCase)) continue;
+            ClipToBounds = true,
+            Background = Brushes.Transparent,
+            IsHitTestVisible = false
+        };
 
-                var childVisual = CreateLiveControlVisual(child, ucModel.Name, ctrl.Name);
-                if (childVisual != null)
+        var constituentsCanvas = new Canvas
+        {
+            ClipToBounds = true,
+            Background = Brushes.Transparent
+        };
+
+        var hostedChildrenCanvas = new Canvas
+        {
+            ClipToBounds = true,
+            Background = Brushes.Transparent
+        };
+
+        ucRootGrid.Tag = hostedChildrenCanvas; // Devuelto por GetContainerInnerCanvas para hijos contenedores sin duplicación
+        ucRootGrid.Children.Add(surfaceImage);
+        ucRootGrid.Children.Add(drawCmdCanvas);
+        ucRootGrid.Children.Add(constituentsCanvas);
+        ucRootGrid.Children.Add(hostedChildrenCanvas);
+        ucBorder.Child = ucRootGrid;
+
+        // Enrutar Debug.Print y RaiseEvent desde el contexto aislado de esta instancia hacia el formulario padre
+        ucInstance.Context.OnDebugPrint += msg => _host.Context.WriteDebugPrint(msg);
+        ucInstance.Context.OnRaiseEvent += (eventName, eventArgs, _, _) =>
+        {
+            Dispatcher.Invoke(() =>
+            {
+                try
                 {
-                    Canvas.SetLeft(childVisual, child.LeftPixels);
-                    Canvas.SetTop(childVisual, child.TopPixels);
-                    childVisual.Width = child.WidthPixels;
-                    childVisual.Height = child.HeightPixels;
-                    ucCanvas.Children.Add(childVisual);
+                    VbValue[] finalArgs;
+                    if (ctrl.Index.HasValue)
+                    {
+                        finalArgs = new VbValue[eventArgs.Length + 1];
+                        finalArgs[0] = VbValue.FromLong(ctrl.Index.Value);
+                        Array.Copy(eventArgs, 0, finalArgs, 1, eventArgs.Length);
+                    }
+                    else
+                    {
+                        finalArgs = eventArgs;
+                    }
+                    _host.InvokeProcedure($"{ctrl.Name}_{eventName}", _model.Name, finalArgs);
+                }
+                catch (Exception ex)
+                {
+                    _host.Context.WriteDebugPrint($"[Error en evento {ctrl.Name}_{eventName}]: {ex.Message}");
+                }
+            });
+        };
 
-                    // Registrar proxy constitutivo accesible tanto como uc1_btn como btn
-                    var childProxy = new LiveControlProxy(child, childVisual);
-                    _formProxy.RegisterControl(childProxy);
-                    _host.Context.SetVariable($"{ctrl.Name}_{child.Name}", VbValue.FromObject(childProxy));
-                    _host.Context.SetVariable(child.Name, VbValue.FromObject(childProxy));
+        // Construir controles constituyentes dentro del contexto aislado de ucInstance (incluyendo Timers privados)
+        foreach (var child in ucInstance.Constituents)
+        {
+            if (child.TypeName.Equals("VB.Menu", StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            string childNormType = child.TypeName.StartsWith("VB.", StringComparison.OrdinalIgnoreCase)
+                ? child.TypeName[3..].ToUpperInvariant()
+                : child.TypeName.ToUpperInvariant();
+
+            if (childNormType == "TIMER")
+            {
+                int iv = child.Interval > 0 ? child.Interval : (child.GetCustomPropertyInt("Interval") ?? 0);
+                var ucTimer = new DispatcherTimer
+                {
+                    Interval = TimeSpan.FromMilliseconds(Math.Max(1, iv > 0 ? iv : 50)),
+                    IsEnabled = child.Enabled && iv > 0
+                };
+                string timerName = child.Name;
+                ucTimer.Tick += (_, _) =>
+                {
+                    if (child.Enabled && child.Interval > 0)
+                    {
+                        ucInstance.Host.InvokeProcedure($"{timerName}_Timer", ucInstance.ContainerName);
+                    }
+                };
+                _activeTimers.Add(ucTimer);
+                var timerDummy = new FrameworkElement { Name = child.Name };
+                var timerProxy = new LiveControlProxy(child, timerDummy, ucTimer);
+                ucInstance.RegisterRuntimeConstituentProxy(child, timerProxy);
+                continue;
+            }
+
+            var childVisual = CreateConstituentControlVisualForInstance(child, ucInstance);
+            if (childVisual != null)
+            {
+                Canvas.SetLeft(childVisual, child.LeftPixels);
+                Canvas.SetTop(childVisual, child.TopPixels);
+                childVisual.Width = child.WidthPixels;
+                childVisual.Height = child.HeightPixels;
+                constituentsCanvas.Children.Add(childVisual);
+
+                var childProxy = new LiveControlProxy(child, childVisual);
+                ucInstance.RegisterRuntimeConstituentProxy(child, childProxy);
+            }
+        }
+
+        void SyncSurfaceVisuals()
+        {
+            if (ucInstance.Surface.BackStyle == 0)
+            {
+                ucBorder.Background = Brushes.Transparent;
+            }
+            else if (!string.IsNullOrWhiteSpace(ucInstance.Surface.BackColorHex))
+            {
+                ucBorder.Background = VbColorHelper.ToBrush(ucInstance.Surface.BackColorHex, SystemColors.ControlBrush);
+            }
+
+            surfaceImage.Source = ControlVisualRenderer.CreateSurfaceBitmapSource(ucInstance.Surface);
+            drawCmdCanvas.Children.Clear();
+            if (!ucInstance.Surface.HasRenderedBitmap && ucInstance.Surface.DrawCommands.Count > 0)
+            {
+                ControlVisualRenderer.RenderCapturedDrawCommands(drawCmdCanvas, ucInstance.Surface.DrawCommands);
+            }
+        }
+
+        ucInstance.SurfaceVisualUpdated = () =>
+        {
+            if (Dispatcher.CheckAccess()) SyncSurfaceVisuals();
+            else Dispatcher.Invoke(SyncSurfaceVisuals);
+        };
+
+        try
+        {
+            ucInstance.InitializeLifecycle(isNewToolboxInstance: false, registerDefaultConstituents: false);
+            SyncSurfaceVisuals();
+        }
+        catch (Exception ex)
+        {
+            _host.Context.WriteDebugPrint($"[Error al inicializar UserControl {ctrl.Name}]: {ex.Message}");
+        }
+
+        // Eventos interactivos de ratón hacia el UserControl (con coordenadas en ScaleMode del UserControl)
+        ucBorder.MouseLeftButtonDown += (_, e) =>
+        {
+            if (!ctrl.Enabled) return;
+            var pos = e.GetPosition(ucBorder);
+            double sx = ucInstance.Surface.ConvertScaleUnits(pos.X, 3, ucInstance.Surface.ScaleMode, isX: true);
+            double sy = ucInstance.Surface.ConvertScaleUnits(pos.Y, 3, ucInstance.Surface.ScaleMode, isX: false);
+            ucInstance.Host.InvokeProcedure("UserControl_MouseDown", ucInstance.ContainerName, VbValue.FromInteger(1), VbValue.FromInteger(0), VbValue.FromSingle((float)sx), VbValue.FromSingle((float)sy));
+            if (e.ClickCount == 2)
+            {
+                ucInstance.Host.InvokeProcedure("UserControl_DblClick", ucInstance.ContainerName);
+                if (!ucInstance.Host.HasProcedure("UserControl_DblClick", ucInstance.ContainerName))
+                {
+                    if (ctrl.Index.HasValue) _host.InvokeProcedure($"{ctrl.Name}_DblClick", _model.Name, VbValue.FromLong(ctrl.Index.Value));
+                    else _host.InvokeProcedure($"{ctrl.Name}_DblClick", _model.Name);
                 }
             }
-        }
-
-        // Renderizar controles hijos alojados dentro de esta instancia si actúa como contenedor
-        if (ctrl.Children.Count > 0)
-        {
-            foreach (var hostedChild in ctrl.Children)
+            else
             {
-                var hostedVisual = CreateLiveControlVisual(hostedChild);
-                if (hostedVisual != null)
+                ucInstance.Host.InvokeProcedure("UserControl_Click", ucInstance.ContainerName);
+                if (!ucInstance.Host.HasProcedure("UserControl_Click", ucInstance.ContainerName))
                 {
-                    Canvas.SetLeft(hostedVisual, hostedChild.LeftPixels);
-                    Canvas.SetTop(hostedVisual, hostedChild.TopPixels);
-                    hostedVisual.Width = hostedChild.WidthPixels;
-                    hostedVisual.Height = hostedChild.HeightPixels;
-                    ucCanvas.Children.Add(hostedVisual);
+                    if (ctrl.Index.HasValue) _host.InvokeProcedure($"{ctrl.Name}_Click", _model.Name, VbValue.FromLong(ctrl.Index.Value));
+                    else _host.InvokeProcedure($"{ctrl.Name}_Click", _model.Name);
                 }
             }
-        }
+        };
 
-        // Clic en el área del UserControl
-        ucBorder.MouseDown += (s, e) =>
+        ucBorder.MouseLeftButtonUp += (_, e) =>
         {
-            _host.Context.ActiveControlInstanceName = ctrl.Name;
-            _host.InvokeProcedure($"{ctrl.Name}_Click", _model.Name);
-            _host.InvokeProcedure("UserControl_Click", ucModel.Name);
+            if (!ctrl.Enabled) return;
+            var pos = e.GetPosition(ucBorder);
+            double sx = ucInstance.Surface.ConvertScaleUnits(pos.X, 3, ucInstance.Surface.ScaleMode, isX: true);
+            double sy = ucInstance.Surface.ConvertScaleUnits(pos.Y, 3, ucInstance.Surface.ScaleMode, isX: false);
+            ucInstance.Host.InvokeProcedure("UserControl_MouseUp", ucInstance.ContainerName, VbValue.FromInteger(1), VbValue.FromInteger(0), VbValue.FromSingle((float)sx), VbValue.FromSingle((float)sy));
+        };
+
+        ucBorder.MouseMove += (_, e) =>
+        {
+            if (!ctrl.Enabled) return;
+            var pos = e.GetPosition(ucBorder);
+            int btn = e.LeftButton == System.Windows.Input.MouseButtonState.Pressed ? 1 : 0;
+            double sx = ucInstance.Surface.ConvertScaleUnits(pos.X, 3, ucInstance.Surface.ScaleMode, isX: true);
+            double sy = ucInstance.Surface.ConvertScaleUnits(pos.Y, 3, ucInstance.Surface.ScaleMode, isX: false);
+            ucInstance.Host.InvokeProcedure("UserControl_MouseMove", ucInstance.ContainerName, VbValue.FromInteger((short)btn), VbValue.FromInteger(0), VbValue.FromSingle((float)sx), VbValue.FromSingle((float)sy));
         };
 
         return ucBorder;
+    }
+
+    private FrameworkElement? CreateConstituentControlVisualForInstance(FormDesignerControl child, VbUserControlInstance ownerInstance)
+    {
+        var visual = CreateLiveControlVisual(child, ownerInstance.ContainerName, null);
+        if (visual is Button btn)
+        {
+            btn.Click += (_, _) => ownerInstance.Host.InvokeProcedure($"{child.Name}_Click", ownerInstance.ContainerName);
+        }
+        else if (visual is TextBox tb)
+        {
+            tb.TextChanged += (_, _) => ownerInstance.Host.InvokeProcedure($"{child.Name}_Change", ownerInstance.ContainerName);
+        }
+        else if (visual is CheckBox chk)
+        {
+            chk.Click += (_, _) => ownerInstance.Host.InvokeProcedure($"{child.Name}_Click", ownerInstance.ContainerName);
+        }
+        else if (visual is RadioButton rad)
+        {
+            rad.Click += (_, _) => ownerInstance.Host.InvokeProcedure($"{child.Name}_Click", ownerInstance.ContainerName);
+        }
+        else if (visual != null)
+        {
+            visual.MouseLeftButtonDown += (_, _) => ownerInstance.Host.InvokeProcedure($"{child.Name}_Click", ownerInstance.ContainerName);
+        }
+        return visual;
     }
 
     private void WireEvents()
@@ -850,10 +1208,22 @@ public partial class LiveFormWindow : Window
         {
             if (_model.IsUserControl)
             {
-                _host.InvokeProcedure("UserControl_Initialize", _model.Name);
-                _host.InvokeProcedure("UserControl_Resize", _model.Name);
-                _host.InvokeProcedure("UserControl_Show", _model.Name);
-                _host.InvokeProcedure("UserControl_Paint", _model.Name);
+                try
+                {
+                    _host.InvokeProcedure("UserControl_Initialize", _model.Name);
+                    _host.InvokeProcedure("UserControl_InitProperties", _model.Name);
+                    _host.InvokeProcedure("UserControl_Resize", _model.Name);
+                    _host.InvokeProcedure("UserControl_Show", _model.Name);
+                    _host.InvokeProcedure("UserControl_Paint", _model.Name);
+                    if (_host.Context.GetVariable("UserControl").RawValue is VbUserControlSurfaceProxy surf)
+                    {
+                        surf.OnRefreshRequested?.Invoke();
+                    }
+                }
+                catch (Exception ex)
+                {
+                    _host.Context.WriteDebugPrint($"[Error en UserControl en Contenedor de Pruebas]: {ex.Message}");
+                }
             }
             else
             {
@@ -894,17 +1264,9 @@ public partial class LiveFormWindow : Window
             }
             else
             {
-                foreach (var child in _model.GetAllControls())
+                foreach (var ucInst in _userControlInstances.Values)
                 {
-                    if (_userControlResolver != null)
-                    {
-                        var ucModel = _userControlResolver(child.TypeName);
-                        if (ucModel != null)
-                        {
-                            _host.InvokeProcedure("UserControl_Hide", ucModel.Name);
-                            _host.InvokeProcedure("UserControl_Terminate", ucModel.Name);
-                        }
-                    }
+                    ucInst.Terminate();
                 }
                 _host.InvokeProcedure("Form_Unload", _model.Name, VbValue.FromLong(0));
             }
@@ -912,6 +1274,11 @@ public partial class LiveFormWindow : Window
 
         Closed += (s, e) =>
         {
+            lock (_openLiveWindows)
+            {
+                _openLiveWindows.Remove(this);
+            }
+
             foreach (var timer in _activeTimers)
             {
                 timer.Stop();

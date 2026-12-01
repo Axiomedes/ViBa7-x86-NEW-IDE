@@ -110,6 +110,39 @@ public sealed class ActiveXWin32HwndHost : HwndHost
         return base.OnMnemonicCore(ref msg, modifiers);
     }
 
+    protected override IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        const int WM_COMMAND = 0x0111;
+        const int WM_NOTIFY = 0x004E;
+        const int WM_DRAWITEM = 0x002B;
+        const int WM_MEASUREITEM = 0x002C;
+        const int WM_CTLCOLORBTN = 0x0135;
+        const int WM_CTLCOLORSTATIC = 0x0138;
+        const int OCM__BASE = 0x2000;
+
+        // 1. OLE Message Reflection para controles MFC/ATL/VB6
+        if (msg is WM_COMMAND or WM_NOTIFY or WM_DRAWITEM or WM_MEASUREITEM or WM_CTLCOLORBTN or WM_CTLCOLORSTATIC)
+        {
+            IntPtr targetHwnd = lParam;
+            if (targetHwnd != IntPtr.Zero && targetHwnd != hwnd)
+            {
+                Ole32Interop.SendMessageW(targetHwnd, (uint)(msg + OCM__BASE), wParam, lParam);
+            }
+        }
+
+        // 2. Detección directa de BN_CLICKED (0) en WM_COMMAND para disparar evento Click
+        if (msg == WM_COMMAND)
+        {
+            int notifyCode = (int)((long)wParam >> 16) & 0xFFFF;
+            if (notifyCode == 0) // BN_CLICKED
+            {
+                _axControl.NotifyClickFromNativeParent();
+            }
+        }
+
+        return base.WndProc(hwnd, msg, wParam, lParam, ref handled);
+    }
+
     protected override void DestroyWindowCore(HandleRef hwnd)
     {
         if (_attachExistingControl)
@@ -401,6 +434,19 @@ public sealed class ActiveXRuntimeHost : Border, IDisposable
         if (!string.IsNullOrEmpty(model.LicenseKey))
         {
             axControl.LicenseKey = model.LicenseKey;
+        }
+
+        // Resolver y registrar metadatos de eventos desde el catálogo de la TypeLib
+        if (ProjectModel.IntelliSense.VbControlMemberCatalog.TryGetOcxEvents(model.TypeName, out var evIid, out var evList))
+        {
+            if (!string.IsNullOrEmpty(evIid))
+            {
+                axControl.EventsInterfaceIid = evIid;
+            }
+            if (evList != null && evList.Count > 0)
+            {
+                axControl.RegisterKnownEvents(evList);
+            }
         }
 
         if (model.ActiveXStateBlob is { Length: > 0 })

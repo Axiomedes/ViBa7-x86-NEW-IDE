@@ -47,6 +47,7 @@ public partial class FormDesignSurface : UserControl
 
     // Mapa de control a su elemento visual en WPF
     private readonly Dictionary<FormDesignerControl, FrameworkElement> _visualMap = new();
+    private Canvas? _userControlCodeCanvas;
 
     // Estado de arrastre de controles (Drag & Move)
     private bool _isDraggingControls;
@@ -83,7 +84,7 @@ public partial class FormDesignSurface : UserControl
                         : ctrl.TypeName;
                     var ucModel = ControlVisualRenderer.UserControlModelResolver(ctrl.TypeName)
                                ?? ControlVisualRenderer.UserControlModelResolver(shortName);
-                    if (ucModel != null && ucModel.Children.Count > 0)
+                    if (ucModel != null)
                     {
                         RefreshSingleControlVisual(ctrl);
                     }
@@ -180,6 +181,11 @@ public partial class FormDesignSurface : UserControl
     {
         // Guardar elementos especiales (Marquee y SelectionFrame)
         var specialElements = new List<UIElement> { MarqueeRectangle, SelectionFrame };
+        if (_userControlCodeCanvas != null)
+        {
+            GridCanvas.Children.Remove(_userControlCodeCanvas);
+            _userControlCodeCanvas = null;
+        }
 
         if (CurrentModel == null)
         {
@@ -195,6 +201,57 @@ public partial class FormDesignSurface : UserControl
         }
 
         var currentControls = CurrentModel.NonMenuControls.ToHashSet();
+
+        if (CurrentModel.IsUserControl && !string.IsNullOrWhiteSpace(CurrentModel.SourceCode))
+        {
+            var selfInstance = new FormDesignerControl
+            {
+                Name = CurrentModel.Name,
+                TypeName = "VB.UserControl",
+                Width = CurrentModel.ClientWidth,
+                Height = CurrentModel.ClientHeight,
+                BackColorHex = CurrentModel.BackColorHex,
+                ForeColorHex = CurrentModel.ForeColorHex,
+                Font = CurrentModel.Font
+            };
+            var ucState = ViBa7.ProjectModel.Execution.VbUserControlDesignSandbox.ExecuteDesignLifecycle(selfInstance, CurrentModel);
+            if (!string.IsNullOrWhiteSpace(ucState.Surface.BackColorHex))
+            {
+                FormClientArea.Background = VbColorHelper.ToBrush(
+                    ucState.Surface.BackColorHex,
+                    new SolidColorBrush(Color.FromRgb(240, 240, 240)));
+            }
+            var ucGdiBmp = ControlVisualRenderer.CreateSurfaceBitmapSource(ucState.Surface);
+            if (ucGdiBmp != null || ucState.Surface.DrawCommands.Count > 0)
+            {
+                _userControlCodeCanvas = new Canvas
+                {
+                    Width = CurrentModel.ClientWidthPixels,
+                    Height = CurrentModel.ClientHeightPixels,
+                    IsHitTestVisible = false,
+                    ClipToBounds = true
+                };
+                if (ucGdiBmp != null)
+                {
+                    var surfImg = new Image
+                    {
+                        Source = ucGdiBmp,
+                        Width = CurrentModel.ClientWidthPixels,
+                        Height = CurrentModel.ClientHeightPixels,
+                        Stretch = Stretch.Fill,
+                        SnapsToDevicePixels = true,
+                        IsHitTestVisible = false
+                    };
+                    RenderOptions.SetBitmapScalingMode(surfImg, BitmapScalingMode.NearestNeighbor);
+                    _userControlCodeCanvas.Children.Add(surfImg);
+                }
+                else
+                {
+                    ControlVisualRenderer.RenderCapturedDrawCommands(_userControlCodeCanvas, ucState.Surface.DrawCommands);
+                }
+                GridCanvas.Children.Insert(0, _userControlCodeCanvas);
+            }
+        }
 
         // 1. Liberar y remover controles que ya no existen en el modelo
         var removedControls = _visualMap.Keys.Where(c => !currentControls.Contains(c)).ToList();

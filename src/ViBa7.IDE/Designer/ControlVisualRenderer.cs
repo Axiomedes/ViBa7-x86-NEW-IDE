@@ -24,6 +24,35 @@ public static class ControlVisualRenderer
     /// </summary>
     public static Func<string, FormDesignModel?>? UserControlModelResolver { get; set; }
 
+    public static FormDesignModel? ResolveUserControlModel(FormDesignerControl control)
+    {
+        if (string.IsNullOrWhiteSpace(control.TypeName)) return null;
+        if (control.TypeName.StartsWith("VB.", StringComparison.OrdinalIgnoreCase)) return null;
+
+        string normType = control.TypeName.ToUpperInvariant();
+        string shortName = control.TypeName.Contains('.')
+            ? control.TypeName[(control.TypeName.LastIndexOf('.') + 1)..]
+            : control.TypeName;
+
+        if (IsIntrinsicVbControlType(normType) || IsIntrinsicVbControlType(shortName.ToUpperInvariant()))
+            return null;
+
+        FormDesignModel? ucModel = null; /*
+
+
+        if (UserControlModelResolver != null)
+        {
+        */ if (UserControlModelResolver != null) { ucModel = UserControlModelResolver(control.TypeName)
+                   ?? UserControlModelResolver(shortName)
+                   ?? UserControlModelResolver(normType);
+        }
+
+        ucModel ??= FormDesignParser.GetCachedUserControlModel(control.TypeName)
+                 ?? FormDesignParser.GetCachedUserControlModel(shortName);
+
+        return ucModel;
+    }
+
     static ControlVisualRenderer()
     {
         ActiveXInPlaceHost.FallbackVisualFactory = ctrl => CreateWpfSimulatedVisual(ctrl);
@@ -58,6 +87,15 @@ public static class ControlVisualRenderer
             : control.TypeName;
 
         // Si es un UserControl registrado en el proyecto, componerlo visualmente
+        var simulatedUcModel = ResolveUserControlModel(control);
+        if (simulatedUcModel != null)
+        {
+            control.IsUnresolved = false;
+            control.UnresolvedErrorMessage = null;
+            return CreateUserControlVisual(control, simulatedUcModel, onChildCreated);
+        }
+
+
         if (UserControlModelResolver != null)
         {
             var ucModel = UserControlModelResolver(control.TypeName)
@@ -112,12 +150,19 @@ public static class ControlVisualRenderer
         FrameworkElement? visual = null;
 
         // Si el control está marcado como no resuelto (OCX faltante o no registrado), renderizar visual distintivo preservando propiedades
-        if (control.IsUnresolved)
+        var resolvedUcModel = ResolveUserControlModel(control);
+        if (resolvedUcModel != null)
+        {
+            control.IsUnresolved = false;
+            control.UnresolvedErrorMessage = null;
+            visual = CreateUserControlVisual(control, resolvedUcModel, onChildCreated);
+        }
+
+        if (visual == null && control.IsUnresolved)
         {
             visual = CreateUnresolvedControlVisual(control);
         }
 
-        // Si es un UserControl registrado en el proyecto, componerlo visualmente a partir de sus controles constitutivos
         if (visual == null && UserControlModelResolver != null)
         {
             var ucModel = UserControlModelResolver(control.TypeName)
@@ -367,7 +412,7 @@ public static class ControlVisualRenderer
     {
         var border = new Border
         {
-            Background = VbColorHelper.ToBrush(ctrl.BackColorHex, Brushes.Transparent),
+            Background = ctrl.GetCustomPropertyInt("BackStyle") == 0 ? Brushes.Transparent : VbColorHelper.ToBrush(ctrl.BackColorHex, Brushes.Transparent),
             Padding = new Thickness(1)
         };
 
@@ -475,7 +520,7 @@ public static class ControlVisualRenderer
         {
             BorderBrush = new SolidColorBrush(Color.FromRgb(208, 206, 191)),
             BorderThickness = new Thickness(1),
-            Background = VbColorHelper.ToBrush(ctrl.BackColorHex, Brushes.Transparent),
+            Background = ctrl.GetCustomPropertyInt("BackStyle") == 0 ? Brushes.Transparent : VbColorHelper.ToBrush(ctrl.BackColorHex, Brushes.Transparent),
             Padding = new Thickness(2)
         };
 
@@ -553,6 +598,19 @@ public static class ControlVisualRenderer
         var grid = new Grid();
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(18) });
+
+        var bmp = VbImageHelper.LoadBitmapFromBytes(ctrl.PictureData);
+        if (bmp != null)
+        {
+            border.BorderThickness = new Thickness(ctrl.BorderStyle == 1 ? 1 : 0);
+            border.Child = new System.Windows.Controls.Image
+            {
+                Source = bmp,
+                Stretch = ctrl.Stretch == true ? Stretch.Fill : Stretch.None,
+                SnapsToDevicePixels = true
+            };
+            return border;
+        }
 
         var text = new TextBlock
         {
@@ -639,6 +697,19 @@ public static class ControlVisualRenderer
             Background = Brushes.Transparent
         };
 
+        var bmp = VbImageHelper.LoadBitmapFromBytes(ctrl.PictureData);
+        if (bmp != null)
+        {
+            border.BorderThickness = new Thickness(ctrl.BorderStyle == 1 ? 1 : 0);
+            border.Child = new System.Windows.Controls.Image
+            {
+                Source = bmp,
+                Stretch = ctrl.Stretch == true ? Stretch.Fill : Stretch.None,
+                SnapsToDevicePixels = true
+            };
+            return border;
+        }
+
         var text = new TextBlock
         {
             Text = $"🖼 {ctrl.Name}",
@@ -664,6 +735,19 @@ public static class ControlVisualRenderer
             CornerRadius = new CornerRadius(2),
             ToolTip = $"{ctrl.Name} (Timer)"
         };
+
+        var bmp = VbImageHelper.LoadBitmapFromBytes(ctrl.PictureData);
+        if (bmp != null)
+        {
+            border.BorderThickness = new Thickness(ctrl.BorderStyle == 1 ? 1 : 0);
+            border.Child = new System.Windows.Controls.Image
+            {
+                Source = bmp,
+                Stretch = ctrl.Stretch == true ? Stretch.Fill : Stretch.None,
+                SnapsToDevicePixels = true
+            };
+            return border;
+        }
 
         var text = new TextBlock
         {
@@ -751,6 +835,10 @@ public static class ControlVisualRenderer
 
     private static FrameworkElement CreateShape(FormDesignerControl ctrl)
     {
+        if (true)
+        {
+            return CreateVbShapeVisual(ctrl);
+        }
         var rect = new Rectangle
         {
             Stroke = VbColorHelper.ToBrush(ctrl.ForeColorHex, Brushes.Black),
@@ -762,6 +850,10 @@ public static class ControlVisualRenderer
 
     private static FrameworkElement CreateLine(FormDesignerControl ctrl)
     {
+        if (true)
+        {
+            return CreateVbLineVisual(ctrl);
+        }
         var line = new Line
         {
             X1 = 0,
@@ -1113,12 +1205,16 @@ public static class ControlVisualRenderer
         Action<FormDesignerControl, FrameworkElement>? onChildCreated)
     {
         // Fondo: textura/skin del UserControl (.ctx o .frx), degradado o color de fondo
-        Brush bgBrush = GetEffectiveBackground(ctrl, VbColorHelper.ToBrush(ctrl.BackColorHex ?? ucModel.BackColorHex, new SolidColorBrush(Color.FromRgb(240, 240, 240))));
+        var renderState = ViBa7.ProjectModel.Execution.VbUserControlDesignSandbox.ExecuteDesignLifecycle(ctrl, ucModel);
+        string? effectiveSurfaceBackHex = renderState.Surface.BackColorHex ?? ctrl.BackColorHex ?? ucModel.BackColorHex;
+        Brush bgBrush = renderState.Surface.BackStyle == 0
+            ? Brushes.Transparent
+            : GetEffectiveBackground(ctrl, VbColorHelper.ToBrush(effectiveSurfaceBackHex, new SolidColorBrush(Color.FromRgb(240, 240, 240))));
 
         var (borderBrush, borderThickness, cornerRadius) = GetEffectiveBorder(
             ctrl,
             new SolidColorBrush(Color.FromRgb(140, 140, 140)),
-            defaultThickness: ctrl.BorderStyle == 0 ? 0 : 1,
+            defaultThickness: (ctrl.BorderStyle ?? renderState.Surface.BorderStyle) == 0 ? 0 : 1,
             defaultCorner: 0);
 
         // Si el UserControl es transparente y sin borde, dibujar un contorno tenue de tiempo de diseño
@@ -1128,6 +1224,9 @@ public static class ControlVisualRenderer
             borderThickness = new Thickness(1);
         }
 
+        double ucW = Math.Max(1.0, ctrl.WidthPixels);
+        double ucH = Math.Max(1.0, ctrl.HeightPixels);
+
         var border = new Border
         {
             Background = bgBrush,
@@ -1136,19 +1235,25 @@ public static class ControlVisualRenderer
             CornerRadius = cornerRadius,
             ClipToBounds = true,
             SnapsToDevicePixels = true,
-            UseLayoutRounding = true
+            UseLayoutRounding = true,
+            Width = ucW,
+            Height = ucH
         };
 
         var rootGrid = new Grid
         {
             ClipToBounds = true,
-            Background = Brushes.Transparent
+            Background = Brushes.Transparent,
+            Width = ucW,
+            Height = ucH
         };
 
         var ucCanvas = new Canvas
         {
             ClipToBounds = true,
-            Background = Brushes.Transparent
+            Background = Brushes.Transparent,
+            Width = ucW,
+            Height = ucH
         };
         rootGrid.Children.Add(ucCanvas);
         border.Child = rootGrid;
@@ -1156,7 +1261,37 @@ public static class ControlVisualRenderer
         double scaleX = (ucModel.ClientWidth > 0 && ctrl.Width > 0) ? (double)ctrl.Width / ucModel.ClientWidth : 1.0;
         double scaleY = (ucModel.ClientHeight > 0 && ctrl.Height > 0) ? (double)ctrl.Height / ucModel.ClientHeight : 1.0;
 
-        if (ucModel.Children.Count > 0)
+        var gdiBmp = CreateSurfaceBitmapSource(renderState.Surface);
+        if (gdiBmp != null)
+        {
+            var surfaceImg = new Image
+            {
+                Source = gdiBmp,
+                Stretch = Stretch.Fill,
+                Width = ucW,
+                Height = ucH,
+                SnapsToDevicePixels = true,
+                IsHitTestVisible = false
+            };
+            RenderOptions.SetBitmapScalingMode(surfaceImg, BitmapScalingMode.NearestNeighbor);
+            rootGrid.Children.Insert(0, surfaceImg);
+        }
+        else
+        {
+            RenderCapturedDrawCommands(ucCanvas, renderState.Surface.DrawCommands);
+        }
+
+        // Excluir controles constituyentes invisibles (ej. VB.Timer en ucProgressCircular / axButton) al instanciar en un Form
+        var visualConstituents = renderState.Constituents.FindAll(c =>
+        {
+            if (c.IsMenu) return false;
+            string nt = c.TypeName.StartsWith("VB.", StringComparison.OrdinalIgnoreCase)
+                ? c.TypeName[3..].ToUpperInvariant()
+                : c.TypeName.ToUpperInvariant();
+            return !IsNonVisualControl(nt, c);
+        });
+
+        if (visualConstituents.Count > 0)
         {
             // Propagar propiedades de la instancia sobre los controles constitutivos
             string? instanceCaption = !string.IsNullOrEmpty(ctrl.Caption) ? ctrl.Caption : GetEffectiveCaption(ctrl);
@@ -1168,7 +1303,8 @@ public static class ControlVisualRenderer
             string? caption2 = ctrl.GetCustomPropertyString("Caption2");
 
             int labelIndex = 0;
-            foreach (var child in ucModel.Children)
+            bool hasExecutedCode = !string.IsNullOrWhiteSpace(ucModel.SourceCode);
+            foreach (var child in visualConstituents)
             {
                 if (child.IsMenu) continue;
 
@@ -1184,7 +1320,8 @@ public static class ControlVisualRenderer
                 }
 
                 // Escalado proporcional de coordenadas y tamaños constitutivos
-                if (Math.Abs(scaleX - 1.0) > 0.02 || Math.Abs(scaleY - 1.0) > 0.02)
+                if (!renderState.SizedByCodeNames.Contains(composedChild.Name) &&
+                    (Math.Abs(scaleX - 1.0) > 0.02 || Math.Abs(scaleY - 1.0) > 0.02))
                 {
                     composedChild.Left = (int)Math.Round(child.Left * scaleX);
                     composedChild.Top = (int)Math.Round(child.Top * scaleY);
@@ -1223,7 +1360,7 @@ public static class ControlVisualRenderer
                     {
                         composedChild.Caption = caption2;
                     }
-                    else if (instanceCaption != null)
+                    else if (!hasExecutedCode && instanceCaption != null)
                     {
                         composedChild.Caption = instanceCaption;
                     }
@@ -1232,7 +1369,7 @@ public static class ControlVisualRenderer
                 else if (composedChild.TypeName.EndsWith("CommandButton", StringComparison.OrdinalIgnoreCase) ||
                          composedChild.TypeName.Contains("Button", StringComparison.OrdinalIgnoreCase))
                 {
-                    composedChild.Caption = specificCaption ?? instanceCaption ?? composedChild.Caption;
+                    composedChild.Caption = specificCaption ?? (!hasExecutedCode ? instanceCaption : null) ?? composedChild.Caption;
                 }
 
                 if (composedChild.TypeName.EndsWith("TextBox", StringComparison.OrdinalIgnoreCase) ||
@@ -1265,18 +1402,24 @@ public static class ControlVisualRenderer
 
                 var childVisual = CreateVisual(composedChild, onChildCreated: null);
                 childVisual.IsHitTestVisible = false;
+                Canvas.SetLeft(childVisual, composedChild.LeftPixels);
+                Canvas.SetTop(childVisual, composedChild.TopPixels);
+                childVisual.Width = Math.Max(1.0, composedChild.WidthPixels);
+                childVisual.Height = Math.Max(1.0, composedChild.HeightPixels);
                 ucCanvas.Children.Add(childVisual);
             }
         }
         else
         {
-            // UserControl sin controles constitutivos (dibujado por código / GDI)
+            // UserControl sin controles constitutivos visibles: mostrar placeholder solo si no dibujó nada por GDI/GDI+
+            if (gdiBmp == null && renderState.Surface.DrawCommands.Count == 0)
+            {
             string? charCodeStr = ctrl.GetCustomProperty("IconCharCode") ?? ctrl.GetCustomProperty("IconCode") ?? ctrl.GetCustomProperty("CharCode");
             int? charCode = DesignerPropertyFactory.ParseCharCode(charCodeStr);
 
-            string labelText = GetEffectiveCaption(ctrl);
+            string labelText = renderState.InferredCaption ?? GetEffectiveCaption(ctrl);
             var effFont = ctrl.Font ?? ucModel.Font ?? GetEffectiveFont(ctrl);
-            var foreBrush = GetEffectiveForeColor(ctrl, VbColorHelper.ToBrush(ctrl.ForeColorHex ?? ucModel.ForeColorHex, Brushes.DarkSlateGray));
+            var foreBrush = GetEffectiveForeColor(ctrl, VbColorHelper.ToBrush(renderState.Surface.ForeColorHex ?? ctrl.ForeColorHex ?? ucModel.ForeColorHex, Brushes.DarkSlateGray));
 
             if (charCode.HasValue && charCode.Value > 0)
             {
@@ -1378,6 +1521,7 @@ public static class ControlVisualRenderer
         }
 
         // Renderizar controles hijos alojados dentro de esta instancia (si es un UserControl contenedor)
+        }
         if (ctrl.Children.Count > 0)
         {
             foreach (var hostedChild in ctrl.Children)
@@ -1805,6 +1949,8 @@ public static class ControlVisualRenderer
         }
 
         // 3. UserControl del proyecto: ToolboxBitmapData del modelo
+
+
         if (UserControlModelResolver != null)
         {
             var ucModel = UserControlModelResolver(ctrl.TypeName);
@@ -2678,6 +2824,19 @@ public static class ControlVisualRenderer
                           ctrl.GetCustomProperty("WordWrap") == "-1" ||
                           ctrl.GetCustomProperty("WordWrap") == "1";
 
+        var bmp = VbImageHelper.LoadBitmapFromBytes(ctrl.PictureData);
+        if (bmp != null)
+        {
+            border.BorderThickness = new Thickness(ctrl.BorderStyle == 1 ? 1 : 0);
+            border.Child = new System.Windows.Controls.Image
+            {
+                Source = bmp,
+                Stretch = ctrl.Stretch == true ? Stretch.Fill : Stretch.None,
+                SnapsToDevicePixels = true
+            };
+            return border;
+        }
+
         var text = new TextBlock
         {
             Text = caption,
@@ -2781,6 +2940,19 @@ public static class ControlVisualRenderer
 
         string display = GetEffectiveCaption(ctrl);
         if (string.IsNullOrEmpty(display)) display = !string.IsNullOrEmpty(ctrl.Text) ? ctrl.Text : ctrl.Name;
+
+        var bmp = VbImageHelper.LoadBitmapFromBytes(ctrl.PictureData);
+        if (bmp != null)
+        {
+            border.BorderThickness = new Thickness(ctrl.BorderStyle == 1 ? 1 : 0);
+            border.Child = new System.Windows.Controls.Image
+            {
+                Source = bmp,
+                Stretch = ctrl.Stretch == true ? Stretch.Fill : Stretch.None,
+                SnapsToDevicePixels = true
+            };
+            return border;
+        }
 
         var text = new TextBlock
         {
@@ -3010,5 +3182,276 @@ public static class ControlVisualRenderer
     private static FontStyle GetFontStyle(FormFontDescription? font)
     {
         return font != null && font.Italic ? FontStyles.Italic : FontStyles.Normal;
+    }
+
+    public static BitmapSource? CreateSurfaceBitmapSource(ViBa7.ProjectModel.Execution.VbUserControlSurfaceProxy surface)
+    {
+        if (!surface.HasRenderedBitmap || surface.RenderedBgraPixels == null)
+            return null;
+
+        int w = surface.RenderedPixelWidth;
+        int h = surface.RenderedPixelHeight;
+        if (w <= 0 || h <= 0 || surface.RenderedBgraPixels.Length < w * h * 4)
+            return null;
+
+        var bmp = BitmapSource.Create(
+            w,
+            h,
+            96.0,
+            96.0,
+            PixelFormats.Bgra32,
+            null,
+            surface.RenderedBgraPixels,
+            w * 4);
+        bmp.Freeze();
+        return bmp;
+    }
+
+    public static void RenderCapturedDrawCommands(Canvas canvas, IReadOnlyList<ViBa7.ProjectModel.Execution.VbCapturedDrawCommand> commands)
+    {
+        if (commands == null || commands.Count == 0) return;
+
+        foreach (var cmd in commands)
+        {
+            switch (cmd.Kind)
+            {
+                case ViBa7.ProjectModel.Execution.VbDrawCommandKind.Line:
+                {
+                    var line = new Line
+                    {
+                        X1 = cmd.X1,
+                        Y1 = cmd.Y1,
+                        X2 = cmd.X2,
+                        Y2 = cmd.Y2,
+                        Stroke = VbColorHelper.ToBrush(cmd.StrokeColorHex, Brushes.Black),
+                        StrokeThickness = Math.Max(1.0, cmd.StrokeWidth),
+                        IsHitTestVisible = false
+                    };
+                    canvas.Children.Add(line);
+                    break;
+                }
+                case ViBa7.ProjectModel.Execution.VbDrawCommandKind.Box:
+                {
+                    double left = Math.Min(cmd.X1, cmd.X2);
+                    double top = Math.Min(cmd.Y1, cmd.Y2);
+                    double width = Math.Max(1.0, Math.Abs(cmd.X2 - cmd.X1));
+                    double height = Math.Max(1.0, Math.Abs(cmd.Y2 - cmd.Y1));
+                    var rect = new Rectangle
+                    {
+                        Width = width,
+                        Height = height,
+                        RadiusX = cmd.RadiusX,
+                        RadiusY = cmd.RadiusY,
+                        Stroke = cmd.StrokeWidth > 0
+                            ? VbColorHelper.ToBrush(cmd.StrokeColorHex, Brushes.Black)
+                            : Brushes.Transparent,
+                        StrokeThickness = Math.Max(0.0, cmd.StrokeWidth),
+                        Fill = cmd.IsFilled && !string.IsNullOrWhiteSpace(cmd.FillColorHex)
+                            ? VbColorHelper.ToBrush(cmd.FillColorHex, Brushes.Transparent)
+                            : Brushes.Transparent,
+                        IsHitTestVisible = false
+                    };
+                    Canvas.SetLeft(rect, left);
+                    Canvas.SetTop(rect, top);
+                    canvas.Children.Add(rect);
+                    break;
+                }
+                case ViBa7.ProjectModel.Execution.VbDrawCommandKind.Circle:
+                {
+                    double rx = Math.Max(1.0, cmd.RadiusX);
+                    double ry = Math.Max(1.0, cmd.RadiusY > 0 ? cmd.RadiusY : rx);
+                    var ellipse = new Ellipse
+                    {
+                        Width = rx * 2.0,
+                        Height = ry * 2.0,
+                        Stroke = VbColorHelper.ToBrush(cmd.StrokeColorHex, Brushes.Black),
+                        StrokeThickness = Math.Max(1.0, cmd.StrokeWidth),
+                        Fill = cmd.IsFilled && !string.IsNullOrWhiteSpace(cmd.FillColorHex)
+                            ? VbColorHelper.ToBrush(cmd.FillColorHex, Brushes.Transparent)
+                            : Brushes.Transparent,
+                        IsHitTestVisible = false
+                    };
+                    Canvas.SetLeft(ellipse, cmd.CenterX - rx);
+                    Canvas.SetTop(ellipse, cmd.CenterY - ry);
+                    canvas.Children.Add(ellipse);
+                    break;
+                }
+                case ViBa7.ProjectModel.Execution.VbDrawCommandKind.Point:
+                {
+                    double sz = Math.Max(2.0, cmd.StrokeWidth);
+                    var pt = new Ellipse
+                    {
+                        Width = sz,
+                        Height = sz,
+                        Fill = VbColorHelper.ToBrush(cmd.StrokeColorHex, Brushes.Black),
+                        IsHitTestVisible = false
+                    };
+                    Canvas.SetLeft(pt, cmd.X1 - sz / 2.0);
+                    Canvas.SetTop(pt, cmd.Y1 - sz / 2.0);
+                    canvas.Children.Add(pt);
+                    break;
+                }
+                case ViBa7.ProjectModel.Execution.VbDrawCommandKind.Text:
+                {
+                    var fontDesc = new FormFontDescription
+                    {
+                        Name = cmd.FontName,
+                        Size = cmd.FontSize,
+                        Weight = cmd.FontBold ? 700 : 400,
+                        Italic = cmd.FontItalic
+                    };
+                    var tb = new TextBlock
+                    {
+                        Text = cmd.Text ?? string.Empty,
+                        FontFamily = GetFontFamily(fontDesc),
+                        FontSize = GetFontSize(fontDesc),
+                        FontWeight = GetFontWeight(fontDesc),
+                        FontStyle = GetFontStyle(fontDesc),
+                        Foreground = VbColorHelper.ToBrush(cmd.ForeColorHex, Brushes.Black),
+                        IsHitTestVisible = false
+                    };
+                    if (cmd.UseBounds && cmd.X2 > cmd.X1 && cmd.Y2 > cmd.Y1)
+                    {
+                        var hostGrid = new Grid
+                        {
+                            Width = cmd.X2 - cmd.X1,
+                            Height = cmd.Y2 - cmd.Y1,
+                            IsHitTestVisible = false
+                        };
+                        tb.HorizontalAlignment = cmd.HorizontalAlign switch
+                        {
+                            1 => HorizontalAlignment.Center,
+                            2 => HorizontalAlignment.Right,
+                            _ => HorizontalAlignment.Left
+                        };
+                        tb.VerticalAlignment = cmd.VerticalAlign switch
+                        {
+                            1 => VerticalAlignment.Center,
+                            2 => VerticalAlignment.Bottom,
+                            _ => VerticalAlignment.Top
+                        };
+                        hostGrid.Children.Add(tb);
+                        Canvas.SetLeft(hostGrid, cmd.X1);
+                        Canvas.SetTop(hostGrid, cmd.Y1);
+                        canvas.Children.Add(hostGrid);
+                    }
+                    else
+                    {
+                        Canvas.SetLeft(tb, cmd.X1);
+                        Canvas.SetTop(tb, cmd.Y1);
+                        canvas.Children.Add(tb);
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
+    private static FrameworkElement CreateVbShapeVisual(FormDesignerControl ctrl)
+    {
+        string? borderColorRaw = ctrl.GetCustomProperty("BorderColor") ?? ctrl.ForeColorHex;
+        string? borderColorHex = !string.IsNullOrWhiteSpace(borderColorRaw)
+            ? (FormDesignParser.ParseVb6Color(borderColorRaw) ?? borderColorRaw)
+            : "#FF000000";
+        int borderStyle = ctrl.BorderStyle ?? ctrl.GetCustomPropertyInt("BorderStyle") ?? 1;
+        int borderWidth = Math.Max(1, ctrl.GetCustomPropertyInt("BorderWidth") ?? 1);
+
+        int fillStyle = ctrl.GetCustomPropertyInt("FillStyle") ?? 1; // 0=Solid, 1=Transparent
+        int backStyle = ctrl.GetCustomPropertyInt("BackStyle") ?? 0; // 0=Transparent, 1=Opaque
+        string? fillColorRaw = ctrl.GetCustomProperty("FillColor");
+        string? fillColorHex = !string.IsNullOrWhiteSpace(fillColorRaw)
+            ? (FormDesignParser.ParseVb6Color(fillColorRaw) ?? fillColorRaw)
+            : null;
+
+        Brush fillBrush = Brushes.Transparent;
+        if (fillStyle == 0 && !string.IsNullOrWhiteSpace(fillColorHex))
+        {
+            fillBrush = VbColorHelper.ToBrush(fillColorHex, Brushes.Black);
+        }
+        else if (backStyle == 1 && !string.IsNullOrWhiteSpace(ctrl.BackColorHex))
+        {
+            fillBrush = VbColorHelper.ToBrush(ctrl.BackColorHex, Brushes.Transparent);
+        }
+
+        Brush strokeBrush = borderStyle == 0 ? Brushes.Transparent : VbColorHelper.ToBrush(borderColorHex, Brushes.Black);
+        double strokeThickness = borderStyle == 0 ? 0 : borderWidth;
+
+        int shapeKind = ctrl.GetCustomPropertyInt("Shape") ?? 0;
+        double w = Math.Max(2, ctrl.WidthPixels);
+        double h = Math.Max(2, ctrl.HeightPixels);
+        double side = Math.Min(w, h);
+
+        if (shapeKind is 2 or 3) // 2=Oval, 3=Circle
+        {
+            var ellipse = new Ellipse
+            {
+                Stroke = strokeBrush,
+                StrokeThickness = strokeThickness,
+                Fill = fillBrush
+            };
+            if (shapeKind == 3)
+            {
+                ellipse.Width = side;
+                ellipse.Height = side;
+                ellipse.HorizontalAlignment = HorizontalAlignment.Center;
+                ellipse.VerticalAlignment = VerticalAlignment.Center;
+                var host = new Grid();
+                host.Children.Add(ellipse);
+                return host;
+            }
+            return ellipse;
+        }
+
+        var rectShape = new Rectangle
+        {
+            Stroke = strokeBrush,
+            StrokeThickness = strokeThickness,
+            Fill = fillBrush,
+            RadiusX = shapeKind is 4 or 5 ? Math.Min(8, side * 0.2) : 0,
+            RadiusY = shapeKind is 4 or 5 ? Math.Min(8, side * 0.2) : 0
+        };
+        if (shapeKind is 1 or 5) // 1=Square, 5=RoundedSquare
+        {
+            rectShape.Width = side;
+            rectShape.Height = side;
+            rectShape.HorizontalAlignment = HorizontalAlignment.Center;
+            rectShape.VerticalAlignment = VerticalAlignment.Center;
+            var host = new Grid();
+            host.Children.Add(rectShape);
+            return host;
+        }
+        return rectShape;
+    }
+
+    private static FrameworkElement CreateVbLineVisual(FormDesignerControl ctrl)
+    {
+        string? borderColorRaw = ctrl.GetCustomProperty("BorderColor") ?? ctrl.ForeColorHex;
+        string? borderColorHex = !string.IsNullOrWhiteSpace(borderColorRaw)
+            ? (FormDesignParser.ParseVb6Color(borderColorRaw) ?? borderColorRaw)
+            : "#FF000000";
+        int borderWidth = Math.Max(1, ctrl.GetCustomPropertyInt("BorderWidth") ?? 1);
+
+        int? x1Twips = ctrl.GetCustomPropertyInt("X1");
+        int? y1Twips = ctrl.GetCustomPropertyInt("Y1");
+        int? x2Twips = ctrl.GetCustomPropertyInt("X2");
+        int? y2Twips = ctrl.GetCustomPropertyInt("Y2");
+
+        double x1 = x1Twips.HasValue ? (x1Twips.Value - ctrl.Left) / FormDesignerControl.TwipsPerPixel : 0;
+        double y1 = y1Twips.HasValue ? (y1Twips.Value - ctrl.Top) / FormDesignerControl.TwipsPerPixel : 0;
+        double x2 = x2Twips.HasValue ? (x2Twips.Value - ctrl.Left) / FormDesignerControl.TwipsPerPixel : Math.Max(1, ctrl.WidthPixels);
+        double y2 = y2Twips.HasValue ? (y2Twips.Value - ctrl.Top) / FormDesignerControl.TwipsPerPixel : Math.Max(1, ctrl.HeightPixels);
+
+        return new Line
+        {
+            X1 = x1,
+            Y1 = y1,
+            X2 = x2,
+            Y2 = y2,
+            Stroke = VbColorHelper.ToBrush(borderColorHex, Brushes.Black),
+            StrokeThickness = borderWidth
+        };
+    }
+    private static void EndHelperAnchor()
+    {
     }
 }

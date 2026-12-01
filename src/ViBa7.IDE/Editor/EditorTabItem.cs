@@ -6,6 +6,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using ICSharpCode.AvalonEdit;
+using ICSharpCode.AvalonEdit.Document;
 using ViBa7.IDE.Designer;
 using ViBa7.IDE.SyntaxHighlighting;
 using ViBa7.ProjectModel.CodeBuilders;
@@ -239,6 +240,11 @@ public class EditorTabItem : TabItem, INotifyPropertyChanged
 
         // Escuchar cambios de edición
         Editor.TextChanged += Editor_TextChanged;
+        if (Editor.Document != null)
+        {
+            Editor.Document.Changing += Document_Changing;
+            Editor.Document.Changed += Document_Changed;
+        }
         Editor.TextArea.Caret.PositionChanged += Caret_PositionChanged;
         Editor.TextArea.PreviewKeyDown += TextArea_PreviewKeyDown;
 
@@ -414,6 +420,126 @@ public class EditorTabItem : TabItem, INotifyPropertyChanged
             UpdateHeaderDisplay();
             RefreshProcedures();
         }
+    }
+
+    private struct PendingDocumentChange
+    {
+        public int StartLine;
+        public int StartCol;
+        public int EndLine;
+        public int EndCol;
+        public int LinesInserted;
+        public int LinesRemoved;
+        public bool IsBeforeOrAtFirstChar;
+    }
+
+    private PendingDocumentChange? _pendingDocumentChange;
+
+    private void Document_Changing(object? sender, DocumentChangeEventArgs e)
+    {
+        if (Editor.Document == null) return;
+        if (e.RemovalLength == 0 && e.InsertionLength == 0) return;
+
+        try
+        {
+            var startLoc = Editor.Document.GetLocation(e.Offset);
+            int startLine = startLoc.Line;
+            int startCol = startLoc.Column;
+
+            // Determinar si la modificación ocurre antes o sobre el primer carácter que no sea espacio en startLine
+            var startDocLine = Editor.Document.GetLineByNumber(startLine);
+            int colInLine = Math.Max(0, e.Offset - startDocLine.Offset);
+            string textBefore = colInLine > 0 ? Editor.Document.GetText(startDocLine.Offset, colInLine) : string.Empty;
+            bool isBeforeOrAtFirstChar = string.IsNullOrWhiteSpace(textBefore);
+
+            int endLine = startLine;
+            int endCol = startCol;
+            int linesRemoved = 0;
+
+            if (e.RemovalLength > 0)
+            {
+                var endLoc = Editor.Document.GetLocation(e.Offset + e.RemovalLength);
+                endLine = endLoc.Line;
+                endCol = endLoc.Column;
+                linesRemoved = endLine - startLine;
+            }
+
+            int linesInserted = CountLineBreaks(e.InsertedText?.Text);
+
+            if (linesInserted != 0 || linesRemoved != 0)
+            {
+                _pendingDocumentChange = new PendingDocumentChange
+                {
+                    StartLine = startLine,
+                    StartCol = startCol,
+                    EndLine = endLine,
+                    EndCol = endCol,
+                    LinesInserted = linesInserted,
+                    LinesRemoved = linesRemoved,
+                    IsBeforeOrAtFirstChar = isBeforeOrAtFirstChar
+                };
+            }
+        }
+        catch
+        {
+            _pendingDocumentChange = null;
+        }
+    }
+
+    private void Document_Changed(object? sender, DocumentChangeEventArgs e)
+    {
+        if (_pendingDocumentChange == null) return;
+
+        var change = _pendingDocumentChange.Value;
+        _pendingDocumentChange = null;
+
+        string filePath = Document.FilePath;
+        if (string.IsNullOrWhiteSpace(filePath)) return;
+
+        BreakpointManager.Instance.ApplyTextChange(
+            filePath,
+            change.StartLine,
+            change.StartCol,
+            change.EndLine,
+            change.EndCol,
+            change.LinesInserted,
+            change.LinesRemoved,
+            change.IsBeforeOrAtFirstChar);
+
+        BookmarkManager.Instance.ApplyTextChange(
+            filePath,
+            change.StartLine,
+            change.StartCol,
+            change.EndLine,
+            change.EndCol,
+            change.LinesInserted,
+            change.LinesRemoved,
+            change.IsBeforeOrAtFirstChar);
+
+        BookmarkMargin.ShiftExecutionPointer(
+            filePath,
+            change.StartLine,
+            change.LinesInserted - change.LinesRemoved);
+    }
+
+    private static int CountLineBreaks(string? text)
+    {
+        if (string.IsNullOrEmpty(text)) return 0;
+        int count = 0;
+        for (int i = 0; i < text.Length; i++)
+        {
+            if (text[i] == '\r')
+            {
+                if (i + 1 < text.Length && text[i + 1] == '\n')
+                    i++;
+                count++;
+            }
+            else if (text[i] == '\n')
+            {
+                count++;
+            }
+        }
+        return count;
     }
 
     private int _lastNavLine = 1;
@@ -826,6 +952,17 @@ public class EditorTabItem : TabItem, INotifyPropertyChanged
             }
 
             DesignModel = FormDesignParser.Parse(headerText);
+            DesignModel.SourceCode = Document.Text ?? string.Empty;
+            DesignModel.SourceFilePath = Document.FilePath ?? string.Empty;
+            if (DesignModel.IsUserControl)
+            {
+                DesignModel.ExposedProperties = UserControlPropertyExtractor.ExtractProperties(DesignModel.SourceCode);
+                VbControlMemberCatalog.RegisterUserControl(DesignModel.Name, null, DesignModel.ExposedProperties);
+                if (!string.IsNullOrWhiteSpace(TitleWithoutExtension))
+                {
+                    VbControlMemberCatalog.RegisterUserControl(TitleWithoutExtension, null, DesignModel.ExposedProperties);
+                }
+            }
             string? basePath = !string.IsNullOrWhiteSpace(Document.FilePath)
                 ? System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(Document.FilePath))
                 : System.IO.Directory.GetCurrentDirectory();
@@ -890,6 +1027,17 @@ public class EditorTabItem : TabItem, INotifyPropertyChanged
     public void SwitchToDesignerView()
     {
         if (DesignSurface == null) return;
+        if (DesignModel != null)
+        {
+            DesignModel.SourceCode = Editor.Text ?? string.Empty;
+            if (DesignModel.IsUserControl)
+            {
+                DesignModel.ExposedProperties = UserControlPropertyExtractor.ExtractProperties(DesignModel.SourceCode);
+                VbControlMemberCatalog.RegisterUserControl(DesignModel.Name, null, DesignModel.ExposedProperties);
+                FormDesignParser.InvalidateUserControlCache();
+            }
+            DesignSurface.RefreshCanvas();
+        }
         Editor.Visibility = Visibility.Collapsed;
         _navPanel.Visibility = Visibility.Collapsed;
         if (_navRow != null) _navRow.Height = new GridLength(0);

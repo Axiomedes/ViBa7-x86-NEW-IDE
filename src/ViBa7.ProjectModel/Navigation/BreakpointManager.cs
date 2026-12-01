@@ -127,6 +127,163 @@ public class BreakpointManager
     }
 
     /// <summary>
+    /// Desplaza o elimina los puntos de interrupción tras una modificación en el documento de código fuente.
+    /// Mantiene los puntos de interrupción sincronizados con el movimiento de líneas (inserciones o eliminaciones),
+    /// emulando el comportamiento exacto de Microsoft Visual Basic 6.0.
+    /// </summary>
+    public void ApplyTextChange(string filePath, int startLine, int startCol, int endLine, int endCol, int linesInserted, int linesRemoved, bool isBeforeOrAtFirstChar)
+    {
+        if (string.IsNullOrWhiteSpace(filePath)) return;
+        if (linesInserted == 0 && linesRemoved == 0) return;
+
+        string key = Normalize(filePath);
+        bool changed = false;
+
+        lock (_lock)
+        {
+            if (!_breakpoints.TryGetValue(key, out var currentSet) || currentSet.Count == 0)
+                return;
+
+            var newSet = new SortedSet<int>();
+            int netDelta = linesInserted - linesRemoved;
+
+            foreach (int line in currentSet)
+            {
+                // Caso 1: Línea anterior al cambio -> no se modifica
+                if (line < startLine)
+                {
+                    newSet.Add(line);
+                }
+                // Caso 2: El cambio inicia en esta misma línea
+                else if (line == startLine)
+                {
+                    if (linesRemoved > 0)
+                    {
+                        // Si se borró desde el inicio de la línea (startCol == 1), la línea fue eliminada
+                        if (startCol == 1)
+                        {
+                            changed = true;
+                        }
+                        else
+                        {
+                            newSet.Add(line);
+                        }
+                    }
+                    else if (linesInserted > 0)
+                    {
+                        // Si el cambio ocurrió antes o al inicio del código de la línea, la línea se desplaza
+                        if (isBeforeOrAtFirstChar)
+                        {
+                            newSet.Add(line + linesInserted);
+                            changed = true;
+                        }
+                        else
+                        {
+                            // Enter o texto añadido al final del código -> la instrucción se mantiene en la misma línea
+                            newSet.Add(line);
+                        }
+                    }
+                    else
+                    {
+                        newSet.Add(line);
+                    }
+                }
+                // Caso 3: La línea estaba dentro del rango de líneas eliminadas
+                else if (line > startLine && line < endLine)
+                {
+                    // La línea fue eliminada por la selección
+                    changed = true;
+                }
+                // Caso 4: La línea es el final del rango eliminado (endLine > startLine)
+                else if (line == endLine && endLine > startLine)
+                {
+                    int targetLine = startLine + linesInserted;
+                    if (targetLine > 0)
+                    {
+                        newSet.Add(targetLine);
+                    }
+                    changed = true;
+                }
+                // Caso 5: La línea estaba estrictamente después del rango afectado
+                else if (line > endLine)
+                {
+                    int newLine = line + netDelta;
+                    if (newLine > 0)
+                    {
+                        newSet.Add(newLine);
+                    }
+                    changed = true;
+                }
+            }
+
+            if (changed || newSet.Count != currentSet.Count || !newSet.SetEquals(currentSet))
+            {
+                if (newSet.Count == 0)
+                {
+                    _breakpoints.Remove(key);
+                }
+                else
+                {
+                    _breakpoints[key] = newSet;
+                }
+                changed = true;
+            }
+        }
+
+        if (changed)
+        {
+            BreakpointsChanged?.Invoke();
+        }
+    }
+
+    /// <summary>
+    /// Desplaza directamente las líneas de los puntos de interrupción a partir de una línea base.
+    /// </summary>
+    public void ShiftLines(string filePath, int fromLine, int delta, bool inclusive = false)
+    {
+        if (string.IsNullOrWhiteSpace(filePath) || delta == 0) return;
+        string key = Normalize(filePath);
+        bool changed = false;
+
+        lock (_lock)
+        {
+            if (!_breakpoints.TryGetValue(key, out var currentSet) || currentSet.Count == 0)
+                return;
+
+            var newSet = new SortedSet<int>();
+            foreach (int line in currentSet)
+            {
+                if (line < fromLine || (!inclusive && line == fromLine))
+                {
+                    newSet.Add(line);
+                }
+                else
+                {
+                    int newLine = line + delta;
+                    if (newLine > 0)
+                    {
+                        newSet.Add(newLine);
+                    }
+                    changed = true;
+                }
+            }
+
+            if (changed)
+            {
+                if (newSet.Count == 0)
+                    _breakpoints.Remove(key);
+                else
+                    _breakpoints[key] = newSet;
+            }
+        }
+
+        if (changed)
+        {
+            BreakpointsChanged?.Invoke();
+        }
+    }
+
+    /// <summary>
     /// Elimina todos los puntos de interrupción del proyecto.
     /// </summary>
     public void ClearAll()

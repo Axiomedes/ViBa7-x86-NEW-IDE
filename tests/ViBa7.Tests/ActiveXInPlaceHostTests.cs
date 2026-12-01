@@ -14,6 +14,7 @@ using Xunit;
 
 namespace ViBa7.Tests;
 
+[Collection("StaComTests")]
 public class ActiveXInPlaceHostTests
 {
     [Fact]
@@ -1444,6 +1445,32 @@ End Sub
             Assert.Equal(4000, ctrl.Width);
             Assert.Equal(2500, ctrl.Height);
         });
+    }
+
+    [Fact]
+    public void DynamicActiveXControl_NotifyClickFromNativeParent_FiresClickWithDebouncing()
+    {
+        var axCtrl = new DynamicActiveXControl("{22222222-3333-4444-5555-666666666666}", 100, 40)
+        {
+            Name = "Command1"
+        };
+
+        int clickCount = 0;
+        axCtrl.ComEventFired += inv =>
+        {
+            if (inv.EventName == "Click")
+            {
+                clickCount++;
+            }
+        };
+
+        // Primer clic nativo (desde WM_COMMAND / BN_CLICKED)
+        axCtrl.NotifyClickFromNativeParent();
+        Assert.Equal(1, clickCount);
+
+        // Clic inmediato (dentro de la ventana de debounce de 150ms) -> debe ser ignorado
+        axCtrl.NotifyClickFromNativeParent();
+        Assert.Equal(1, clickCount);
     }
 }
 

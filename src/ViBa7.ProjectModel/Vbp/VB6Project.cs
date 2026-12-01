@@ -285,16 +285,55 @@ public class VB6Project
         if (string.IsNullOrWhiteSpace(typeOrName)) return null;
 
         string cleanName = typeOrName.Trim();
-        if (cleanName.StartsWith($"{Name}.", StringComparison.OrdinalIgnoreCase))
+        if (!string.IsNullOrEmpty(Name) && cleanName.StartsWith($"{Name}.", StringComparison.OrdinalIgnoreCase))
         {
             cleanName = cleanName[(Name.Length + 1)..];
         }
 
-        return UserControls.FirstOrDefault(u =>
+        int dot = cleanName.LastIndexOf('.');
+        string shortName = dot >= 0 && dot < cleanName.Length - 1 ? cleanName[(dot + 1)..] : cleanName;
+
+        var directMatch = UserControls.FirstOrDefault(u =>
             string.Equals(u.Name, cleanName, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(u.Name, shortName, StringComparison.OrdinalIgnoreCase) ||
             string.Equals(Path.GetFileNameWithoutExtension(u.RelativePath), cleanName, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(Path.GetFileNameWithoutExtension(u.RelativePath), shortName, StringComparison.OrdinalIgnoreCase) ||
             string.Equals(Path.GetFileName(u.RelativePath), cleanName, StringComparison.OrdinalIgnoreCase) ||
             string.Equals($"{Name}.{u.Name}", typeOrName, StringComparison.OrdinalIgnoreCase));
+
+        if (directMatch != null) return directMatch;
+
+        // Segunda pasada: comprobar si el nombre interno (Begin VB.UserControl <Nombre> / Attribute VB_Name) coincide con shortName
+        foreach (var uc in UserControls)
+        {
+            string? path = !string.IsNullOrEmpty(uc.AbsolutePath)
+                ? uc.AbsolutePath
+                : (!string.IsNullOrEmpty(ProjectDirectory) && !string.IsNullOrEmpty(uc.RelativePath)
+                    ? Path.Combine(ProjectDirectory, uc.RelativePath)
+                    : null);
+            if (!string.IsNullOrEmpty(path) && File.Exists(path))
+            {
+                try
+                {
+                    foreach (var line in File.ReadLines(path))
+                    {
+                        string t = line.Trim();
+                        if (t.StartsWith("Begin VB.UserControl ", StringComparison.OrdinalIgnoreCase))
+                        {
+                            string internalName = t["Begin VB.UserControl ".Length..].Trim().Split(' ')[0].Trim();
+                            if (string.Equals(internalName, shortName, StringComparison.OrdinalIgnoreCase))
+                            {
+                                return uc;
+                            }
+                            break;
+                        }
+                    }
+                }
+                catch { }
+            }
+        }
+
+        return null;
     }
 
     /// <summary>
@@ -303,31 +342,53 @@ public class VB6Project
     public FormDesignModel? GetUserControlDesignModel(string typeOrName)
     {
         var item = FindUserControl(typeOrName);
-        if (item == null) return null;
+        if (item == null)
+        {
+            if (!string.IsNullOrEmpty(ProjectDirectory) && Directory.Exists(ProjectDirectory))
+            {
+                return FormDesignParser.TryResolveUserControlFromDirectory(typeOrName, ProjectDirectory);
+            }
+            return null;
+        }
 
-        string key = item.AbsolutePath ?? item.Name;
+        string? absPath = !string.IsNullOrEmpty(item.AbsolutePath)
+            ? item.AbsolutePath
+            : (!string.IsNullOrEmpty(ProjectDirectory) && !string.IsNullOrEmpty(item.RelativePath)
+                ? Path.Combine(ProjectDirectory, item.RelativePath)
+                : null);
+
+        string key = absPath ?? item.Name;
         if (_cachedUserControlModels.TryGetValue(key, out var cached))
         {
             return cached;
         }
 
-        if (!string.IsNullOrEmpty(item.AbsolutePath) && File.Exists(item.AbsolutePath))
+        if (!string.IsNullOrEmpty(absPath) && File.Exists(absPath))
         {
             try
             {
-                var doc = SafeFileStorage.LoadDocument(item.AbsolutePath);
+                var doc = SafeFileStorage.LoadDocument(absPath);
                 if (!string.IsNullOrWhiteSpace(doc.Header))
                 {
                     var model = FormDesignParser.Parse(doc.Header);
-                    string? dir = Path.GetDirectoryName(item.AbsolutePath);
+                    model.SourceFilePath = absPath;
+                    model.SourceCode = !string.IsNullOrWhiteSpace(doc.Code) ? doc.Code : doc.Text;
+
+                    string? dir = Path.GetDirectoryName(absPath);
                     if (!string.IsNullOrEmpty(dir))
                     {
                         FormDesignParser.ResolveControlPictures(model, dir);
                     }
 
-                    if (!string.IsNullOrWhiteSpace(doc.Code))
+                    if (!string.IsNullOrWhiteSpace(model.SourceCode))
                     {
-                        model.ExposedProperties = UserControlPropertyExtractor.ExtractProperties(doc.Code);
+                        model.ExposedProperties = UserControlPropertyExtractor.ExtractProperties(model.SourceCode);
+                    }
+
+                    IntelliSense.VbControlMemberCatalog.RegisterUserControl(model.Name, Name, model.ExposedProperties);
+                    if (!string.Equals(item.Name, model.Name, StringComparison.OrdinalIgnoreCase))
+                    {
+                        IntelliSense.VbControlMemberCatalog.RegisterUserControl(item.Name, Name, model.ExposedProperties);
                     }
 
                     _cachedUserControlModels[key] = model;
@@ -351,6 +412,7 @@ public class VB6Project
         if (string.IsNullOrEmpty(keyOrPath))
         {
             _cachedUserControlModels.Clear();
+            FormDesignParser.InvalidateUserControlCache();
         }
         else
         {

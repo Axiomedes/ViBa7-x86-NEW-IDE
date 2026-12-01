@@ -93,9 +93,12 @@ public sealed class ActiveXEventSink : ICustomQueryInterface, IDispatchNative, I
             return CustomQueryInterfaceResult.Failed;
         }
 
-        if (iid == _eventIid ||
-            iid == Ole32Interop.IID_IDispatch ||
-            iid == Ole32Interop.IID_IUnknown)
+        if (iid == Ole32Interop.IID_IUnknown)
+        {
+            return CustomQueryInterfaceResult.NotHandled;
+        }
+
+        if (iid == _eventIid || iid == Ole32Interop.IID_IDispatch)
         {
             ppv = Marshal.GetComInterfaceForObject(this, typeof(IDispatchNative), CustomQueryInterfaceMode.Ignore);
             return CustomQueryInterfaceResult.Handled;

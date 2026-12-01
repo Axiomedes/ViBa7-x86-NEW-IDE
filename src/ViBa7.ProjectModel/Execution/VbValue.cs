@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Globalization;
 
 namespace ViBa7.ProjectModel.Execution;
@@ -95,6 +95,14 @@ public readonly struct VbValue : IEquatable<VbValue>
         if (VarType == VbVarType.Single) return ((float)RawValue!).ToString(CultureInfo.InvariantCulture);
         if (VarType == VbVarType.Currency) return ((decimal)RawValue!).ToString(CultureInfo.InvariantCulture);
         if (RawValue is string s) return s;
+        if (RawValue is ILiveControl liveCtrl)
+        {
+            var def = liveCtrl.GetProperty("Text");
+            if (def.IsEmpty) def = liveCtrl.GetProperty("Caption");
+            if (def.IsEmpty) def = liveCtrl.GetProperty("Value");
+            if (!def.IsEmpty && !ReferenceEquals(def.RawValue, liveCtrl)) return def.AsString();
+            return liveCtrl.Name ?? string.Empty;
+        }
         return RawValue?.ToString() ?? string.Empty;
     }
 
@@ -107,6 +115,14 @@ public readonly struct VbValue : IEquatable<VbValue>
             string s = (string)RawValue!;
             if (bool.TryParse(s, out bool b)) return b;
             if (double.TryParse(s, NumberStyles.Any, CultureInfo.InvariantCulture, out double d)) return d != 0.0;
+            return false;
+        }
+        if (RawValue is ILiveControl liveCtrl)
+        {
+            var def = liveCtrl.GetProperty("Value");
+            if (def.IsEmpty) def = liveCtrl.GetProperty("Text");
+            if (def.IsEmpty) def = liveCtrl.GetProperty("Caption");
+            if (!def.IsEmpty && !ReferenceEquals(def.RawValue, liveCtrl)) return def.AsBoolean();
             return false;
         }
         return AsDouble() != 0.0;
@@ -122,7 +138,30 @@ public readonly struct VbValue : IEquatable<VbValue>
                 return (int)Math.Round(d);
             return 0;
         }
-        return Convert.ToInt32(RawValue, CultureInfo.InvariantCulture);
+        if (RawValue is int i) return i;
+        if (RawValue is long l) return (int)l;
+        if (RawValue is short s) return s;
+        if (RawValue is byte b) return b;
+        if (RawValue is double dbl) return (int)Math.Round(dbl);
+        if (RawValue is float flt) return (int)Math.Round(flt);
+        if (RawValue is decimal dec) return (int)Math.Round(dec);
+        if (RawValue is uint u) return (int)u;
+        if (RawValue is ulong ul) return (int)ul;
+        if (RawValue is ushort us) return us;
+        if (RawValue is sbyte sb) return sb;
+        if (RawValue is ILiveControl liveCtrl)
+        {
+            var def = liveCtrl.GetProperty("Value");
+            if (def.IsEmpty) def = liveCtrl.GetProperty("Text");
+            if (def.IsEmpty) def = liveCtrl.GetProperty("Caption");
+            if (!def.IsEmpty && !ReferenceEquals(def.RawValue, liveCtrl)) return def.AsLong();
+            return 0;
+        }
+        if (RawValue is IConvertible conv)
+        {
+            try { return conv.ToInt32(CultureInfo.InvariantCulture); } catch { return 0; }
+        }
+        return 0;
     }
 
     public double AsDouble()
@@ -135,7 +174,30 @@ public readonly struct VbValue : IEquatable<VbValue>
                 return d;
             return 0.0;
         }
-        return Convert.ToDouble(RawValue, CultureInfo.InvariantCulture);
+        if (RawValue is double dbl) return dbl;
+        if (RawValue is float flt) return flt;
+        if (RawValue is int i) return i;
+        if (RawValue is long l) return l;
+        if (RawValue is decimal dec) return (double)dec;
+        if (RawValue is short s) return s;
+        if (RawValue is byte b) return b;
+        if (RawValue is uint u) return u;
+        if (RawValue is ulong ul) return ul;
+        if (RawValue is ushort us) return us;
+        if (RawValue is sbyte sb) return sb;
+        if (RawValue is ILiveControl liveCtrl)
+        {
+            var def = liveCtrl.GetProperty("Value");
+            if (def.IsEmpty) def = liveCtrl.GetProperty("Text");
+            if (def.IsEmpty) def = liveCtrl.GetProperty("Caption");
+            if (!def.IsEmpty && !ReferenceEquals(def.RawValue, liveCtrl)) return def.AsDouble();
+            return 0.0;
+        }
+        if (RawValue is IConvertible conv)
+        {
+            try { return conv.ToDouble(CultureInfo.InvariantCulture); } catch { return 0.0; }
+        }
+        return 0.0;
     }
 
     public DateTime AsDate()

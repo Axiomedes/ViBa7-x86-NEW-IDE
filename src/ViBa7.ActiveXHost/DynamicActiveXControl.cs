@@ -13,6 +13,7 @@ using System.Windows.Media.Imaging;
 using ViBa7.ActiveXHost.Diagnostics;
 using ViBa7.ActiveXHost.Native;
 using ViBa7.ProjectModel.ActiveX;
+using ViBa7.ProjectModel.Execution;
 
 namespace ViBa7.ActiveXHost;
 
@@ -107,13 +108,13 @@ public sealed class VbPropertyBag : IPropertyBag, IErrorLog
                 {
                     if (targetType == typeof(bool))
                     {
-                        string str = storedVal.ToString()?.Trim() ?? string.Empty;
-                        pVar = str == "-1" || str.Equals("True", StringComparison.OrdinalIgnoreCase);
+                        string str = (storedVal.ToString() ?? string.Empty).Split('\'')[0].Trim();
+                        pVar = str == "-1" || str == "1" || str.Equals("True", StringComparison.OrdinalIgnoreCase);
                         return S_OK;
                     }
                     if (targetType == typeof(int) || targetType == typeof(short) || targetType == typeof(long))
                     {
-                        string str = storedVal.ToString()?.Trim() ?? string.Empty;
+                        string str = (storedVal.ToString() ?? string.Empty).Split('\'')[0].Trim();
                         if (str.StartsWith("&H", StringComparison.OrdinalIgnoreCase))
                         {
                             long hexVal = Convert.ToInt64(str[2..].TrimEnd('&'), 16);
@@ -210,19 +211,19 @@ public sealed class OleDesignClientSite : IOleClientSite, IOleInPlaceSite, IOleI
     public string DisplayName => !string.IsNullOrWhiteSpace(_owner.Name) ? _owner.Name : "ActiveXControl1";
 
     [DispId(-703)]
-    public object? Font => _owner.GetOrCreateAmbientStdFont();
+    public object? Font => _owner.CreateAmbientStdFontClone();
 
     [DispId(-704)]
     public int ForeColor => _owner.AmbientForeColorOle;
 
     [DispId(-705)]
-    public int LocaleID => CultureInfo.CurrentUICulture.LCID;
+    public int LocaleID => CultureInfo.CurrentUICulture.LCID > 0 ? CultureInfo.CurrentUICulture.LCID : 0x0409;
 
     [DispId(-706)]
     public bool MessageReflect => true;
 
     [DispId(-707)]
-    public string ScaleUnits => "Twip";
+    public string ScaleUnits => _owner.AmbientScaleUnits;
 
     [DispId(-708)]
     public short TextAlign => 0;
@@ -231,7 +232,7 @@ public sealed class OleDesignClientSite : IOleClientSite, IOleInPlaceSite, IOleI
     public bool UserMode => !_owner.IsDesignMode;
 
     [DispId(-710)]
-    public bool UIDead => false;
+    public bool UIDead => _owner.IsBreakMode;
 
     [DispId(-711)]
     public bool ShowGrabHandles => false;
@@ -240,7 +241,7 @@ public sealed class OleDesignClientSite : IOleClientSite, IOleInPlaceSite, IOleI
     public bool ShowHatching => false;
 
     [DispId(-713)]
-    public bool DisplayAsDefault => false;
+    public bool DisplayAsDefault => _owner.AmbientDisplayAsDefault;
 
     [DispId(-714)]
     public bool SupportsMnemonics => true;
@@ -251,14 +252,22 @@ public sealed class OleDesignClientSite : IOleClientSite, IOleInPlaceSite, IOleI
     [DispId(-716)]
     public short Appearance => _owner.AmbientAppearance;
 
+    [DispId(-718)]
+    public short AppearanceVb => _owner.AmbientAppearance;
+
     [DispId(-725)]
-    public bool RightToLeftLegacy => _owner.AmbientRightToLeft;
+    public int CodePage => CultureInfo.CurrentCulture.TextInfo.ANSICodePage > 0
+        ? CultureInfo.CurrentCulture.TextInfo.ANSICodePage
+        : 1252;
 
     [DispId(-726)]
     public IntPtr Palette => IntPtr.Zero;
 
     [DispId(-732)]
     public bool RightToLeft => _owner.AmbientRightToLeft;
+
+    [DispId(-740)]
+    public string ProjectDirectory => Environment.CurrentDirectory;
 
     // IOleClientSite
     public int SaveObject()
@@ -444,6 +453,7 @@ public class DynamicActiveXControl : IComponent, IDisposable
 
     private object? _ocxInstance;
     private object? _cachedAmbientStdFont;
+    private readonly List<object> _ownedComSubObjects = new();
     private IConnectionPoint? _propertyNotifyConnectionPoint;
     private int _propertyNotifyCookie;
     private IConnectionPoint? _eventConnectionPoint;
@@ -504,6 +514,43 @@ public class DynamicActiveXControl : IComponent, IDisposable
     /// </summary>
     public event Action<ActiveXEventInvocation>? ComEventFired;
 
+    private DateTime _lastClickTime = DateTime.MinValue;
+
+    /// <summary>
+    /// Dispara el evento Click hacia el entorno cuando se recibe una notificación nativa
+    /// (WM_COMMAND / BN_CLICKED) o reflejada del control Win32.
+    /// </summary>
+    public void NotifyClickFromNativeParent()
+    {
+        if ((DateTime.UtcNow - _lastClickTime).TotalMilliseconds < 150)
+        {
+            return;
+        }
+        _lastClickTime = DateTime.UtcNow;
+
+        VbValue[] clickArgs;
+        bool[] isByRef;
+        if (Extender.Index >= 0)
+        {
+            clickArgs = new[] { VbValue.FromLong(Extender.Index) };
+            isByRef = new[] { false };
+        }
+        else
+        {
+            clickArgs = Array.Empty<VbValue>();
+            isByRef = Array.Empty<bool>();
+        }
+
+        var invocation = new ActiveXEventInvocation(
+            Ole32Interop.DISPID_CLICK,
+            "Click",
+            clickArgs,
+            isByRef,
+            (idx, val) => { });
+
+        ComEventFired?.Invoke(invocation);
+    }
+
     /// <summary>
     /// Estado actual del ciclo de vida OLE del control ActiveX.
     /// </summary>
@@ -559,6 +606,20 @@ public class DynamicActiveXControl : IComponent, IDisposable
     /// </summary>
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public bool IsDesignMode { get; set; } = true;
+
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public bool IsBreakMode { get; set; }
+
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public bool AmbientDisplayAsDefault { get; set; }
+
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public string AmbientScaleUnits { get; set; } = "Twip";
+
+    private int _propertyMutationDepth;
+    public bool IsMutatingProperty => _propertyMutationDepth > 0;
+    private readonly Dictionary<string, string> _lastAppliedProperties = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, string> _lastAppliedFonts = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
     /// Indica si ocurrió un error durante la inicialización o activación COM del control.
@@ -669,6 +730,27 @@ public class DynamicActiveXControl : IComponent, IDisposable
         return _cachedAmbientStdFont;
     }
 
+    /// <summary>
+    /// Crea un clon independiente de IFontDisp para DISPID_AMBIENT_FONT (-703), evitando que mutaciones
+    /// del control (ej. `Set m_Font = Ambient.Font : m_Font.Size = 14`) contaminen la fuente ambiental del contenedor.
+    /// </summary>
+    internal object? CreateAmbientStdFontClone()
+    {
+        var clone = Ole32Interop.CreateStdFont(
+            AmbientFontName,
+            AmbientFontSize,
+            AmbientFontBold,
+            AmbientFontItalic,
+            AmbientFontUnderline,
+            AmbientFontStrikethrough,
+            AmbientFontCharset);
+        if (clone != null && Marshal.IsComObject(clone))
+        {
+            _ownedComSubObjects.Add(clone);
+        }
+        return clone ?? GetOrCreateAmbientStdFont();
+    }
+
     public void ConfigureAmbientFont(
         string fontName,
         float sizePoints,
@@ -685,6 +767,10 @@ public class DynamicActiveXControl : IComponent, IDisposable
         AmbientFontUnderline = underline;
         AmbientFontStrikethrough = strikethrough;
         AmbientFontCharset = charset;
+        if (_cachedAmbientStdFont != null && Marshal.IsComObject(_cachedAmbientStdFont))
+        {
+            _ownedComSubObjects.Add(_cachedAmbientStdFont);
+        }
         _cachedAmbientStdFont = null;
         NotifyAmbientPropertyChanged(-703);
     }
@@ -700,13 +786,26 @@ public class DynamicActiveXControl : IComponent, IDisposable
         short charset = 0)
     {
         if (string.IsNullOrWhiteSpace(propertyName)) return;
+        string sig = $"{fontName}|{sizePoints.ToString(CultureInfo.InvariantCulture)}|{bold}|{italic}|{underline}|{strikethrough}|{charset}";
+        if (_ocxInstance != null && _lastAppliedFonts.TryGetValue(propertyName, out string? prevSig) && prevSig == sig)
+        {
+            return;
+        }
+
         object? stdFont = Ole32Interop.CreateStdFont(fontName, sizePoints, bold, italic, underline, strikethrough, charset);
         if (stdFont != null)
         {
+            if (Marshal.IsComObject(stdFont))
+            {
+                _ownedComSubObjects.Add(stdFont);
+            }
             _pendingObjectProperties[propertyName] = stdFont;
             if (_ocxInstance != null && !HasInitializationError)
             {
-                TryAssignComObjectProperty(_ocxInstance, propertyName, stdFont);
+                if (TryAssignComObjectProperty(_ocxInstance, propertyName, stdFont))
+                {
+                    _lastAppliedFonts[propertyName] = sig;
+                }
             }
         }
     }
@@ -717,6 +816,10 @@ public class DynamicActiveXControl : IComponent, IDisposable
         object? stdPict = Ole32Interop.CreateStdPictureFromBytes(imageBytes);
         if (stdPict != null)
         {
+            if (Marshal.IsComObject(stdPict))
+            {
+                _ownedComSubObjects.Add(stdPict);
+            }
             _pendingObjectProperties[propertyName] = stdPict;
             if (_ocxInstance != null && !HasInitializationError)
             {
@@ -823,7 +926,9 @@ public class DynamicActiveXControl : IComponent, IDisposable
 
     internal static IntPtr EnsureSharedParkingHwnd()
     {
-        if (_sharedParkingHwnd == IntPtr.Zero)
+        GdiBackedSurface.EnsureProcessGdiPlus();
+
+        if (_sharedParkingHwnd == IntPtr.Zero || !Ole32Interop.IsWindow(_sharedParkingHwnd))
         {
             _sharedParkingHwnd = Ole32Interop.CreateWindowExW(
                 Ole32Interop.WS_EX_TOOLWINDOW | Ole32Interop.WS_EX_NOACTIVATE,
@@ -839,6 +944,12 @@ public class DynamicActiveXControl : IComponent, IDisposable
                 IntPtr.Zero,
                 IntPtr.Zero);
         }
+
+        if (_sharedParkingHwnd != IntPtr.Zero)
+        {
+            GdiBackedSurface.EnsureGdiSafePatchChild(_sharedParkingHwnd);
+        }
+
         return _sharedParkingHwnd;
     }
 
@@ -982,7 +1093,11 @@ public class DynamicActiveXControl : IComponent, IDisposable
                 _eventCookie = eventCookie;
                 if (_eventSink != null)
                 {
-                    _eventSink.EventTriggered += invocation => ComEventFired?.Invoke(invocation);
+                    _eventSink.EventTriggered += invocation =>
+                    {
+                        _lastClickTime = DateTime.UtcNow;
+                        ComEventFired?.Invoke(invocation);
+                    };
                     RecordDiagnostic("IConnectionPoint.Advise", 0, $"EventSink conectado para {Name} ({_eventSink.EventIid}, Cookie={eventCookie})");
                 }
             }
@@ -1101,12 +1216,14 @@ public class DynamicActiveXControl : IComponent, IDisposable
             ActiveXResourceMonitor.TrackComObjectCreated();
             RecordDiagnostic("Created", 0, RequiresLicense ? "Instanciado con soporte IClassFactory2." : "Instanciado vía CoCreateInstance.");
 
-            // 1. Consultar OLEMISC y vincular el sitio ANTES de InitNew/Load
+            // 1. Consultar OLEMISC y vincular el sitio ANTES de InitNew/Load (o diferirlo si OLEMISC_SETCLIENTSITEFIRST == 0 y falla inicialmente)
+            bool clientSiteBound = false;
             if (_ocxInstance is IOleObject oleObj)
             {
+                int miscStatus = 0;
                 try
                 {
-                    if (oleObj.GetMiscStatus(Ole32Interop.DVASPECT_CONTENT, out int miscStatus) >= 0)
+                    if (oleObj.GetMiscStatus(Ole32Interop.DVASPECT_CONTENT, out miscStatus) >= 0)
                     {
                         IsSimpleFrame = (miscStatus & Ole32Interop.OLEMISC_SIMPLEFRAME) != 0;
                     }
@@ -1116,6 +1233,7 @@ public class DynamicActiveXControl : IComponent, IDisposable
                 try
                 {
                     int hrSite = oleObj.SetClientSite(_oleClientSite);
+                    clientSiteBound = hrSite >= 0;
                     RecordDiagnostic("SetClientSite", hrSite);
                 }
                 catch (Exception ex)
@@ -1126,6 +1244,12 @@ public class DynamicActiveXControl : IComponent, IDisposable
                 try { oleObj.SetHostNames("ViBa7 IDE", Name); } catch { }
             }
 
+            // En Modo Diseño, congelar el despacho de eventos del OCX tal como hace VB6 (IOleControl::FreezeEvents(TRUE))
+            if (IsDesignMode && _ocxInstance is IOleControl oleCtrlFreeze)
+            {
+                try { oleCtrlFreeze.FreezeEvents(true); } catch { }
+            }
+
             LifecycleState = ActiveXLifecycleState.Sited;
 
             // Conectar sumideros de notificación de propiedades y vista (IPropertyNotifySink + IAdviseSink)
@@ -1133,6 +1257,10 @@ public class DynamicActiveXControl : IComponent, IDisposable
 
             // 2. Inicializar estado de persistencia (IPersistStreamInit / IPersistPropertyBag) ANTES de disparar Resize/SetExtent
             InitializePersistenceState(_ocxInstance);
+            if (!clientSiteBound && _ocxInstance is IOleObject oleObjPostLoad)
+            {
+                try { oleObjPostLoad.SetClientSite(_oleClientSite); } catch { }
+            }
             LifecycleState = ActiveXLifecycleState.Loaded;
 
             // 3. Aplicar propiedades escalares e indexadas del .frm vía IDispatch
@@ -1234,15 +1362,26 @@ public class DynamicActiveXControl : IComponent, IDisposable
     public bool CreateRuntimeControl(IntPtr parentHwnd, int widthPx, int heightPx)
     {
         if (parentHwnd == IntPtr.Zero) return false;
+        GdiBackedSurface.EnsureProcessGdiPlus();
+        GdiBackedSurface.EnsureGdiSafePatchChild(parentHwnd);
         _customHostHwnd = parentHwnd;
         IsDesignMode = false;
         _width = Math.Max(16, widthPx);
         _height = Math.Max(16, heightPx);
         if (_ocxInstance != null)
         {
+            if (_ocxInstance is IOleControl oleUnfreeze)
+            {
+                try { oleUnfreeze.FreezeEvents(false); } catch { }
+            }
             return AttachToInteractiveParent(parentHwnd, widthPx, heightPx);
         }
-        return CreateControl();
+        bool created = CreateControl();
+        if (created && _ocxInstance is IOleControl oleCtrlRt)
+        {
+            try { oleCtrlRt.FreezeEvents(false); } catch { }
+        }
+        return created;
     }
 
     /// <summary>
@@ -1281,6 +1420,7 @@ public class DynamicActiveXControl : IComponent, IDisposable
                     ref posRect);
                 if (!IsDesignMode)
                 {
+                    oleObj.DoVerb(Ole32Interop.OLEIVERB_UIACTIVATE, IntPtr.Zero, _oleClientSite, 0, parentHwnd, ref posRect);
                     oleObj.DoVerb(Ole32Interop.OLEIVERB_SHOW, IntPtr.Zero, _oleClientSite, 0, parentHwnd, ref posRect);
                 }
                 if (hr >= 0)
@@ -1656,9 +1796,21 @@ public class DynamicActiveXControl : IComponent, IDisposable
                         {
                             _savedBinaryProperties[kvp.Key] = binBytes;
                         }
-                        else if (kvp.Value != null && !Marshal.IsComObject(kvp.Value))
+                        else if (kvp.Value != null)
                         {
-                            _discoveredProperties[kvp.Key] = kvp.Value.ToString() ?? string.Empty;
+                            if (Marshal.IsComObject(kvp.Value))
+                            {
+                                if (!ReferenceEquals(kvp.Value, _cachedAmbientStdFont) &&
+                                    !_ownedComSubObjects.Exists(o => ReferenceEquals(o, kvp.Value)) &&
+                                    !_pendingObjectProperties.ContainsValue(kvp.Value))
+                                {
+                                    try { Marshal.ReleaseComObject(kvp.Value); } catch { }
+                                }
+                            }
+                            else
+                            {
+                                _discoveredProperties[kvp.Key] = kvp.Value.ToString() ?? string.Empty;
+                            }
                         }
                     }
                 }
@@ -1848,70 +2000,91 @@ public class DynamicActiveXControl : IComponent, IDisposable
 
     private Color ResolveBackgroundColor()
     {
-        if (_pendingProperties.TryGetValue("BackColor", out var bgStr) && !string.IsNullOrWhiteSpace(bgStr))
-        {
-            if (bgStr.StartsWith("&H", StringComparison.OrdinalIgnoreCase))
-            {
-                string hex = bgStr[2..].TrimEnd('&');
-                if (uint.TryParse(hex, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out uint oleCol))
-                {
-                    AmbientBackColorOle = unchecked((int)oleCol);
-                    return Ole32Interop.TranslateOleColor(oleCol);
-                }
-            }
-            else if (long.TryParse(bgStr, NumberStyles.Integer, CultureInfo.InvariantCulture, out long decCol))
-            {
-                uint oleCol = unchecked((uint)decCol);
-                AmbientBackColorOle = unchecked((int)oleCol);
-                return Ole32Interop.TranslateOleColor(oleCol);
-            }
-        }
+        // Usar el color de fondo ambiental del contenedor para el lienzo detrás de controles transparentes/windowless,
+        // sin sobrescribir AmbientBackColorOle con el BackColor propio del control.
         return Ole32Interop.TranslateOleColor(unchecked((uint)AmbientBackColorOle));
     }
 
     /// <summary>
-    /// Verifica si el bitmap capturado contiene un dibujo real (bordes, texto, iconos o gradientes)
-    /// y no es simplemente un rectángulo vacío/transparente de un solo color plano.
+    /// Verifica de forma rápida (mediante LockBits en memoria, sin contención de bloqueos GDI+ GetPixel)
+    /// si el bitmap capturado contiene trazos, texto, iconos, bordes o relleno deliberado.
     /// </summary>
-    public static bool IsBitmapVisuallyValid(Bitmap bmp)
+    public static unsafe bool IsBitmapVisuallyValid(Bitmap bmp)
     {
         if (bmp.Width < 4 || bmp.Height < 4) return false;
 
-        Color first = bmp.GetPixel(bmp.Width / 2, bmp.Height / 2);
-        int distinctPixels = 0;
-
-        int stepX = Math.Max(1, bmp.Width / 16);
-        int stepY = Math.Max(1, bmp.Height / 16);
-
-        for (int y = 0; y < bmp.Height; y += stepY)
+        BitmapData? data = null;
+        try
         {
-            for (int x = 0; x < bmp.Width; x += stepX)
+            var rect = new Rectangle(0, 0, bmp.Width, bmp.Height);
+            data = bmp.LockBits(rect, ImageLockMode.ReadOnly, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+            byte* scan0 = (byte*)data.Scan0;
+            int stride = data.Stride;
+
+            uint center = *((uint*)(scan0 + (bmp.Height / 2) * stride) + (bmp.Width / 2));
+            int cR = (int)((center >> 16) & 0xFF);
+            int cG = (int)((center >> 8) & 0xFF);
+            int cB = (int)(center & 0xFF);
+
+            int distinctPixels = 0;
+            int stepY = Math.Max(1, bmp.Height / 32);
+            int stepX = Math.Max(1, bmp.Width / 32);
+
+            for (int y = 0; y < bmp.Height; y += stepY)
             {
-                Color c = bmp.GetPixel(x, y);
-                if (c.A > 10 && (Math.Abs(c.R - first.R) > 3 || Math.Abs(c.G - first.G) > 3 || Math.Abs(c.B - first.B) > 3))
+                uint* row = (uint*)(scan0 + y * stride);
+                for (int x = 0; x < bmp.Width; x += stepX)
                 {
-                    distinctPixels++;
-                    if (distinctPixels >= 2)
+                    uint px = row[x];
+                    int a = (int)((px >> 24) & 0xFF);
+                    int r = (int)((px >> 16) & 0xFF);
+                    int g = (int)((px >> 8) & 0xFF);
+                    int b = (int)(px & 0xFF);
+                    if (a > 8 && (Math.Abs(r - cR) > 2 || Math.Abs(g - cG) > 2 || Math.Abs(b - cB) > 2))
                     {
-                        return true;
+                        distinctPixels++;
+                        if (distinctPixels >= 2)
+                        {
+                            return true;
+                        }
                     }
                 }
             }
-        }
 
-        // Revisar los bordes (1px interior y exterior) por si el control solo dibuja un marco 3D alrededor
-        for (int x = 0; x < bmp.Width; x += Math.Max(1, bmp.Width / 20))
-        {
-            Color top = bmp.GetPixel(x, 0);
-            Color bottom = bmp.GetPixel(x, bmp.Height - 1);
-            if (Math.Abs(top.R - first.R) > 3 || Math.Abs(bottom.R - first.R) > 3 ||
-                Math.Abs(top.G - first.G) > 3 || Math.Abs(bottom.G - first.G) > 3)
+            // Revisar perímetro completo (1px y 2px interior) para controles planos con borde sutil
+            for (int x = 0; x < bmp.Width; x++)
             {
-                return true;
+                uint top = ((uint*)scan0)[x];
+                uint bot = ((uint*)(scan0 + (bmp.Height - 1) * stride))[x];
+                if (((top ^ center) & 0x00FFFFFFu) != 0 || ((bot ^ center) & 0x00FFFFFFu) != 0)
+                {
+                    return true;
+                }
+            }
+
+            for (int y = 0; y < bmp.Height; y++)
+            {
+                uint left = *((uint*)(scan0 + y * stride));
+                uint right = *((uint*)(scan0 + y * stride) + (bmp.Width - 1));
+                if (((left ^ center) & 0x00FFFFFFu) != 0 || ((right ^ center) & 0x00FFFFFFu) != 0)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            if (data != null)
+            {
+                try { bmp.UnlockBits(data); } catch { }
             }
         }
-
-        return false;
     }
 
     #endregion
@@ -1992,13 +2165,14 @@ public class DynamicActiveXControl : IComponent, IDisposable
             return TryAssignComObjectProperty(ocx, propertyName, value);
         }
 
+        _propertyMutationDepth++;
         using var guard = new NativeDialogGuard();
         try
         {
             object? invokeValue = value;
             if (value is string strVal)
             {
-                invokeValue = ConvertPropertyStringToOcxType(propertyName, strVal) ?? strVal;
+                invokeValue = ConvertPropertyStringToOcxType(propertyName, strVal, ocx) ?? strVal;
             }
 
             ocx.GetType().InvokeMember(
@@ -2013,6 +2187,10 @@ public class DynamicActiveXControl : IComponent, IDisposable
         catch
         {
             return false;
+        }
+        finally
+        {
+            _propertyMutationDepth--;
         }
     }
 
@@ -2124,48 +2302,73 @@ public class DynamicActiveXControl : IComponent, IDisposable
         return indices.Length > 0;
     }
 
-    public void ApplyProperties(IDictionary<string, string> properties)
+    public bool ApplyProperties(IDictionary<string, string> properties)
     {
-        if (properties == null) return;
+        if (properties == null) return false;
 
+        bool anyQueuedChange = false;
         foreach (var kvp in properties)
         {
+            if (!_lastAppliedProperties.TryGetValue(kvp.Key, out string? applied) ||
+                !string.Equals(applied, kvp.Value, StringComparison.Ordinal))
+            {
+                anyQueuedChange = true;
+            }
             _pendingProperties[kvp.Key] = kvp.Value;
         }
 
-        if (_ocxInstance != null && !HasInitializationError)
+        if (_ocxInstance != null && !HasInitializationError && anyQueuedChange)
         {
-            ApplyPendingPropertiesToOcx(_ocxInstance);
+            return ApplyPendingPropertiesToOcx(_ocxInstance);
         }
+
+        return false;
     }
 
-    private void ApplyPendingPropertiesToOcx(object ocx)
+    private bool ApplyPendingPropertiesToOcx(object ocx)
     {
+        bool anyMutated = false;
+        _propertyMutationDepth++;
         using var guard = new NativeDialogGuard();
+        try
+        {
 
         // 1. Asignar objetos COM pendientes (StdFont / StdPicture)
-        foreach (var objKvp in _pendingObjectProperties)
+        if (_pendingObjectProperties.Count > 0)
         {
-            if (objKvp.Value != null)
+            foreach (var objKvp in _pendingObjectProperties)
             {
-                TryAssignComObjectProperty(ocx, objKvp.Key, objKvp.Value);
-                if (guard.DialogSuppressed)
+                if (objKvp.Value != null)
                 {
-                    HasInitializationError = true;
-                    return;
+                    if (TryAssignComObjectProperty(ocx, objKvp.Key, objKvp.Value))
+                    {
+                        anyMutated = true;
+                    }
+                    if (guard.DialogSuppressed)
+                    {
+                        HasInitializationError = true;
+                        return anyMutated;
+                    }
                 }
             }
+            _pendingObjectProperties.Clear();
         }
 
-        if (_pendingProperties.Count == 0) return;
+        if (_pendingProperties.Count == 0) return anyMutated;
 
-        // 2. Asignar propiedades escalares primero y luego las indexadas (ej. Tabs antes que TabCaption(0))
-        var indexedQueue = new List<(string BaseName, object[] Indices, string RawVal)>();
+        // 2. Asignar únicamente propiedades escalares e indexadas cuyo valor haya cambiado respecto al último estado aplicado
+        var indexedQueue = new List<(string RawKey, string BaseName, object[] Indices, string RawVal)>();
 
         foreach (var kvp in _pendingProperties)
         {
             string propName = kvp.Key;
             string rawVal = kvp.Value;
+
+            if (_lastAppliedProperties.TryGetValue(propName, out string? prevVal) &&
+                string.Equals(prevVal, rawVal, StringComparison.Ordinal))
+            {
+                continue;
+            }
 
             if (propName.StartsWith("_", StringComparison.Ordinal) ||
                 propName.Equals("Name", StringComparison.OrdinalIgnoreCase) ||
@@ -2177,18 +2380,19 @@ public class DynamicActiveXControl : IComponent, IDisposable
                 propName.Equals("TabIndex", StringComparison.OrdinalIgnoreCase) ||
                 propName.Equals("TabStop", StringComparison.OrdinalIgnoreCase))
             {
+                _lastAppliedProperties[propName] = rawVal;
                 continue;
             }
 
             if (TryParseIndexedPropertyExpression(propName, out string baseName, out object[] indices))
             {
-                indexedQueue.Add((baseName, indices, rawVal));
+                indexedQueue.Add((propName, baseName, indices, rawVal));
                 continue;
             }
 
             try
             {
-                object? converted = ConvertPropertyStringToOcxType(propName, rawVal);
+                object? converted = ConvertPropertyStringToOcxType(propName, rawVal, ocx);
                 if (converted != null)
                 {
                     ocx.GetType().InvokeMember(
@@ -2198,37 +2402,49 @@ public class DynamicActiveXControl : IComponent, IDisposable
                         ocx,
                         new object?[] { converted },
                         CultureInfo.InvariantCulture);
+                    anyMutated = true;
                 }
+                _lastAppliedProperties[propName] = rawVal;
 
                 if (guard.DialogSuppressed)
                 {
                     HasInitializationError = true;
-                    return;
+                    return anyMutated;
                 }
             }
             catch
             {
-                // Ignorar propiedades de solo lectura o con tipos especiales
+                _lastAppliedProperties[propName] = rawVal;
             }
         }
 
-        // 3. Aplicar propiedades indexadas (ej. TabCaption(0), TabPicture(0), ColWidth(1))
+        // 3. Aplicar propiedades indexadas modificadas
         foreach (var item in indexedQueue)
         {
-            object? converted = ConvertPropertyStringToOcxType(item.BaseName, item.RawVal);
+            object? converted = ConvertPropertyStringToOcxType(item.BaseName, item.RawVal, ocx);
             if (converted != null)
             {
-                SetIndexedPropertyValue(item.BaseName, converted, item.Indices);
+                if (SetIndexedPropertyValue(item.BaseName, converted, item.Indices))
+                {
+                    anyMutated = true;
+                }
+                _lastAppliedProperties[item.RawKey] = item.RawVal;
                 if (guard.DialogSuppressed)
                 {
                     HasInitializationError = true;
-                    return;
+                    return anyMutated;
                 }
             }
         }
+        return anyMutated;
+        }
+        finally
+        {
+            _propertyMutationDepth--;
+        }
     }
 
-    public static object? ConvertPropertyStringToOcxType(string propertyName, string strValue)
+    public static object? ConvertPropertyStringToOcxType(string propertyName, string strValue, object? ocxInstance = null)
     {
         if (string.IsNullOrWhiteSpace(strValue)) return strValue;
 
@@ -2238,42 +2454,110 @@ public class DynamicActiveXControl : IComponent, IDisposable
             return null;
         }
 
-        if (strValue.Equals("True", StringComparison.OrdinalIgnoreCase))
-            return true;
-        if (strValue.Equals("False", StringComparison.OrdinalIgnoreCase))
-            return false;
-
-        // Solo interpretar -1 / 0 como booleano si la propiedad es conocida por ser booleana.
-        // De lo contrario, propiedades como BorderStyle = 0, Style = 0, Appearance = 0, Alignment = 0 se corrompen a false.
-        if (IsKnownBooleanProperty(propertyName))
+        string cleanVal = strValue.Trim();
+        string? inlineComment = null;
+        if (!cleanVal.StartsWith('\"'))
         {
-            if (strValue == "-1") return true;
-            if (strValue == "0") return false;
+            int quoteComment = cleanVal.IndexOf('\'');
+            if (quoteComment > 0)
+            {
+                inlineComment = cleanVal[(quoteComment + 1)..].Trim();
+                cleanVal = cleanVal[..quoteComment].Trim();
+            }
         }
 
-        // Propiedades de códigos de caracteres de iconos (ej. IconCharCode, CharCode) deben permanecer como texto
+        if (cleanVal.Equals("True", StringComparison.OrdinalIgnoreCase) ||
+            (inlineComment != null && inlineComment.Equals("True", StringComparison.OrdinalIgnoreCase) && cleanVal is "-1" or "1"))
+        {
+            return true;
+        }
+        if (cleanVal.Equals("False", StringComparison.OrdinalIgnoreCase) ||
+            (inlineComment != null && inlineComment.Equals("False", StringComparison.OrdinalIgnoreCase) && cleanVal == "0"))
+        {
+            return false;
+        }
+
+        if (cleanVal is "-1" or "1" or "0")
+        {
+            bool isBooleanProp = IsKnownBooleanProperty(propertyName) || IsOcxTypeLibBooleanProperty(ocxInstance, propertyName);
+            if (isBooleanProp)
+            {
+                return cleanVal is "-1" or "1";
+            }
+        }
+
         if (propertyName.Contains("CharCode", StringComparison.OrdinalIgnoreCase) ||
             propertyName.Equals("CharCode", StringComparison.OrdinalIgnoreCase))
         {
-            return strValue.Trim('\"');
+            if (IsOcxTypeLibStringProperty(ocxInstance, propertyName))
+            {
+                return cleanVal.Trim('\"');
+            }
+            if (cleanVal.StartsWith('\"') && cleanVal.EndsWith('\"'))
+            {
+                return cleanVal.Trim('\"');
+            }
+            if (int.TryParse(cleanVal, NumberStyles.Integer, CultureInfo.InvariantCulture, out int charInt))
+            {
+                return charInt;
+            }
+            return cleanVal.Trim('\"');
         }
 
-        if (strValue.StartsWith("&H", StringComparison.OrdinalIgnoreCase))
+        if (cleanVal.StartsWith("&H", StringComparison.OrdinalIgnoreCase))
         {
-            string hexClean = strValue[2..].TrimEnd('&');
+            string hexClean = cleanVal[2..].TrimEnd('&');
             if (long.TryParse(hexClean, NumberStyles.HexNumber, null, out long hexVal))
             {
                 return (uint)hexVal;
             }
         }
 
-        if (int.TryParse(strValue, NumberStyles.Integer, CultureInfo.InvariantCulture, out int intVal))
+        if (int.TryParse(cleanVal, NumberStyles.Integer, CultureInfo.InvariantCulture, out int intVal))
             return intVal;
 
-        if (double.TryParse(strValue, NumberStyles.Float, CultureInfo.InvariantCulture, out double dblVal))
+        if (double.TryParse(cleanVal, NumberStyles.Float, CultureInfo.InvariantCulture, out double dblVal))
             return dblVal;
 
-        return strValue.Trim('\"');
+        return cleanVal.Trim('\"');
+    }
+
+    private static bool IsOcxTypeLibBooleanProperty(object? ocxInstance, string propertyName)
+        => ProbeOcxScalarPropertyType(ocxInstance, propertyName) == typeof(bool);
+
+    private static bool IsOcxTypeLibStringProperty(object? ocxInstance, string propertyName)
+        => ProbeOcxScalarPropertyType(ocxInstance, propertyName) == typeof(string);
+
+    /// <summary>
+    /// Consulta el tipo escalar real de una propiedad mediante IDispatch::Invoke(DISPID_PROPERTYGET) directo,
+    /// evitando TypeDescriptor.GetProperties(comObj) cuyo ComNativeDescriptor retiene RCWs globales de ITypeInfo
+    /// más allá del ciclo de vida del apartamento STA.
+    /// </summary>
+    private static Type? ProbeOcxScalarPropertyType(object? ocxInstance, string propertyName)
+    {
+        if (ocxInstance == null || string.IsNullOrWhiteSpace(propertyName)) return null;
+        try
+        {
+            object? val = ocxInstance.GetType().InvokeMember(
+                propertyName,
+                BindingFlags.GetProperty | BindingFlags.Public | BindingFlags.Instance | BindingFlags.IgnoreCase,
+                null,
+                ocxInstance,
+                null,
+                CultureInfo.InvariantCulture);
+
+            if (val == null) return null;
+            if (Marshal.IsComObject(val))
+            {
+                try { Marshal.ReleaseComObject(val); } catch { }
+                return null;
+            }
+            return val.GetType();
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     private static bool IsKnownBooleanProperty(string propertyName)
@@ -2576,8 +2860,38 @@ public class DynamicActiveXControl : IComponent, IDisposable
         {
             DisconnectSinks();
 
+            var releasedRcws = new HashSet<object>(ReferenceEqualityComparer.Instance);
+
+            if (_cachedAmbientStdFont != null && Marshal.IsComObject(_cachedAmbientStdFont) && releasedRcws.Add(_cachedAmbientStdFont))
+            {
+                try { Marshal.ReleaseComObject(_cachedAmbientStdFont); } catch { }
+            }
+            _cachedAmbientStdFont = null;
+
+            foreach (var obj in _ownedComSubObjects)
+            {
+                if (obj != null && Marshal.IsComObject(obj) && releasedRcws.Add(obj))
+                {
+                    try { Marshal.ReleaseComObject(obj); } catch { }
+                }
+            }
+            _ownedComSubObjects.Clear();
+
+            foreach (var obj in _pendingObjectProperties.Values)
+            {
+                if (obj != null && Marshal.IsComObject(obj) && releasedRcws.Add(obj))
+                {
+                    try { Marshal.ReleaseComObject(obj); } catch { }
+                }
+            }
+            _pendingObjectProperties.Clear();
+
             if (_ocxInstance != null)
             {
+                // Drenar envoltorios COM efímeros (IDispatch/ITypeInfo/StdFont transitorios) mientras el servidor OCX sigue vivo
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+
                 // Teardown estricto OLE: UIDeactivate -> InPlaceDeactivate -> Close(OLECLOSE_NOSAVE) -> SetClientSite(null) -> ReleaseComObject
                 if (_ocxInstance is IOleInPlaceObject inPlace)
                 {
@@ -2596,21 +2910,6 @@ public class DynamicActiveXControl : IComponent, IDisposable
                 }
                 _ocxInstance = null;
             }
-
-            if (_cachedAmbientStdFont != null && Marshal.IsComObject(_cachedAmbientStdFont))
-            {
-                try { Marshal.ReleaseComObject(_cachedAmbientStdFont); } catch { }
-                _cachedAmbientStdFont = null;
-            }
-
-            foreach (var obj in _pendingObjectProperties.Values)
-            {
-                if (obj != null && Marshal.IsComObject(obj))
-                {
-                    try { Marshal.ReleaseComObject(obj); } catch { }
-                }
-            }
-            _pendingObjectProperties.Clear();
         }
         catch
         {

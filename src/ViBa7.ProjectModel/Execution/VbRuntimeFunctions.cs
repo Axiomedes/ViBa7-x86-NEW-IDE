@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Globalization;
 
 namespace ViBa7.ProjectModel.Execution;
@@ -79,12 +79,20 @@ public static class VbRuntimeFunctions
 
     public static VbValue Space(VbValue count) => VbValue.FromString(new string(' ', Math.Max(0, count.AsLong())));
 
-    public static VbValue Chr(VbValue charCode) => VbValue.FromString(((char)charCode.AsLong()).ToString());
+    public static VbValue Chr(VbValue charCode) => VbValue.FromString(((char)unchecked((ushort)charCode.AsLong())).ToString());
+
+    public static VbValue ChrW(VbValue charCode) => VbValue.FromString(((char)unchecked((ushort)charCode.AsLong())).ToString());
 
     public static VbValue Asc(VbValue val)
     {
         string s = val.AsString();
-        return s.Length > 0 ? VbValue.FromInteger((short)s[0]) : VbValue.FromInteger(0);
+        return s.Length > 0 ? VbValue.FromInteger(unchecked((short)s[0])) : VbValue.FromInteger(0);
+    }
+
+    public static VbValue AscW(VbValue val)
+    {
+        string s = val.AsString();
+        return s.Length > 0 ? VbValue.FromLong(s[0]) : VbValue.FromLong(0);
     }
 
     public static VbValue Replace(VbValue expression, VbValue find, VbValue replaceWith)
@@ -127,6 +135,7 @@ public static class VbRuntimeFunctions
         return VbValue.FromString(d >= 0 ? " " + d.ToString(CultureInfo.InvariantCulture) : d.ToString(CultureInfo.InvariantCulture));
     }
 
+    public static VbValue CByte(VbValue val) => VbValue.FromLong(Math.Clamp((int)Math.Round(val.AsDouble()), 0, 255));
     public static VbValue CInt(VbValue val) => VbValue.FromInteger((short)val.AsLong());
     public static VbValue CLng(VbValue val) => VbValue.FromLong(val.AsLong());
     public static VbValue CSng(VbValue val) => VbValue.FromSingle((float)val.AsDouble());
@@ -178,7 +187,7 @@ public static class VbRuntimeFunctions
     public static bool TryInvoke(string functionName, VbValue[] args, out VbValue result)
     {
         result = VbValue.Empty;
-        string fn = functionName.Trim().ToUpperInvariant();
+        string fn = functionName.Trim().TrimEnd('$').ToUpperInvariant();
 
         switch (fn)
         {
@@ -221,8 +230,14 @@ public static class VbRuntimeFunctions
             case "CHR":
                 if (args.Length >= 1) { result = Chr(args[0]); return true; }
                 break;
+            case "CHRW":
+                if (args.Length >= 1) { result = ChrW(args[0]); return true; }
+                break;
             case "ASC":
                 if (args.Length >= 1) { result = Asc(args[0]); return true; }
+                break;
+            case "ASCW":
+                if (args.Length >= 1) { result = AscW(args[0]); return true; }
                 break;
             case "REPLACE":
                 if (args.Length >= 3) { result = Replace(args[0], args[1], args[2]); return true; }
@@ -232,6 +247,9 @@ public static class VbRuntimeFunctions
                 break;
             case "STR":
                 if (args.Length >= 1) { result = Str(args[0]); return true; }
+                break;
+            case "CBYTE":
+                if (args.Length >= 1) { result = CByte(args[0]); return true; }
                 break;
             case "CINT":
                 if (args.Length >= 1) { result = CInt(args[0]); return true; }
@@ -309,6 +327,129 @@ public static class VbRuntimeFunctions
                 break;
             case "SECOND":
                 if (args.Length >= 1) { result = Second(args[0]); return true; }
+                break;
+            case "RGB":
+                if (args.Length >= 3)
+                {
+                    int r = Math.Clamp(args[0].AsLong(), 0, 255);
+                    int g = Math.Clamp(args[1].AsLong(), 0, 255);
+                    int b = Math.Clamp(args[2].AsLong(), 0, 255);
+                    result = VbValue.FromLong((b << 16) | (g << 8) | r);
+                    return true;
+                }
+                break;
+            case "QBCOLOR":
+                if (args.Length >= 1)
+                {
+                    int[] qb =
+                    [
+                        0x000000, 0x800000, 0x008000, 0x808000,
+                        0x000080, 0x800080, 0x008080, 0xC0C0C0,
+                        0x808080, 0xFF0000, 0x00FF00, 0xFFFF00,
+                        0x0000FF, 0xFF00FF, 0x00FFFF, 0xFFFFFF
+                    ];
+                    int idx = Math.Clamp(args[0].AsLong(), 0, 15);
+                    result = VbValue.FromLong(qb[idx]);
+                    return true;
+                }
+                break;
+            case "SIN":
+                if (args.Length >= 1) { result = VbValue.FromDouble(Math.Sin(args[0].AsDouble())); return true; }
+                break;
+            case "COS":
+                if (args.Length >= 1) { result = VbValue.FromDouble(Math.Cos(args[0].AsDouble())); return true; }
+                break;
+            case "TAN":
+                if (args.Length >= 1) { result = VbValue.FromDouble(Math.Tan(args[0].AsDouble())); return true; }
+                break;
+            case "ATN":
+                if (args.Length >= 1) { result = VbValue.FromDouble(Math.Atan(args[0].AsDouble())); return true; }
+                break;
+            case "EXP":
+                if (args.Length >= 1) { result = VbValue.FromDouble(Math.Exp(args[0].AsDouble())); return true; }
+                break;
+            case "LOG":
+                if (args.Length >= 1 && args[0].AsDouble() > 0) { result = VbValue.FromDouble(Math.Log(args[0].AsDouble())); return true; }
+                break;
+            case "HEX":
+                if (args.Length >= 1) { result = VbValue.FromString(args[0].AsLong().ToString("X", CultureInfo.InvariantCulture)); return true; }
+                break;
+            case "OCT":
+                if (args.Length >= 1) { result = VbValue.FromString(Convert.ToString(args[0].AsLong(), 8)); return true; }
+                break;
+            case "FORMAT":
+                if (args.Length >= 1) { result = VbValue.FromString(args[0].AsString()); return true; }
+                break;
+            case "STRING":
+                if (args.Length >= 2)
+                {
+                    int count = Math.Max(0, args[0].AsLong());
+                    char ch = args[1].VarType == VbVarType.String
+                        ? (args[1].AsString().Length > 0 ? args[1].AsString()[0] : ' ')
+                        : (char)args[1].AsLong();
+                    result = VbValue.FromString(new string(ch, count));
+                    return true;
+                }
+                break;
+            case "UBOUND":
+                if (args.Length >= 1)
+                {
+                    if (args[0].RawValue is VbArray vbArr) { result = VbValue.FromLong(vbArr.UBound); return true; }
+                    if (args[0].RawValue is ILiveControlArray ctrlArr) { result = VbValue.FromLong(ctrlArr.UBound); return true; }
+                    result = VbValue.FromLong(0);
+                    return true;
+                }
+                break;
+            case "LBOUND":
+                if (args.Length >= 1)
+                {
+                    if (args[0].RawValue is VbArray vbArr) { result = VbValue.FromLong(vbArr.LBound); return true; }
+                    if (args[0].RawValue is ILiveControlArray ctrlArr) { result = VbValue.FromLong(ctrlArr.LBound); return true; }
+                    result = VbValue.FromLong(0);
+                    return true;
+                }
+                break;
+            case "ARRAY":
+                {
+                    var arr = new VbArray("Variant");
+                    if (args.Length > 0)
+                    {
+                        arr.Resize(0, args.Length - 1, preserve: false);
+                        for (int i = 0; i < args.Length; i++) arr.SetElement(i, args[i]);
+                    }
+                    result = VbValue.FromObject(arr);
+                    return true;
+                }
+            case "ISARRAY":
+                if (args.Length >= 1) { result = VbValue.FromBoolean(args[0].RawValue is VbArray); return true; }
+                break;
+            case "ISOBJECT":
+                if (args.Length >= 1) { result = VbValue.FromBoolean(args[0].VarType == VbVarType.Object); return true; }
+                break;
+            case "TYPENAME":
+                if (args.Length >= 1)
+                {
+                    var v = args[0];
+                    string tn = v.RawValue switch
+                    {
+                        VbArray a => $"{a.ElementTypeName}()",
+                        ILiveControl lc => lc.TypeName,
+                        null when v.IsNothing => "Nothing",
+                        _ => v.VarType.ToString()
+                    };
+                    result = VbValue.FromString(tn);
+                    return true;
+                }
+                break;
+            case "MULDIV":
+                if (args.Length >= 3)
+                {
+                    long denom = args[2].AsLong();
+                    result = denom == 0
+                        ? VbValue.FromLong(-1)
+                        : VbValue.FromLong((int)Math.Round((double)args[0].AsLong() * args[1].AsLong() / denom));
+                    return true;
+                }
                 break;
         }
 

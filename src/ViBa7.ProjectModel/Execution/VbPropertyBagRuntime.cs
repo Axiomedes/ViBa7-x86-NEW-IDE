@@ -1,14 +1,15 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Text;
 
 namespace ViBa7.ProjectModel.Execution;
 
 /// <summary>
-/// Objeto PropertyBag ejecutable en tiempo de ejecución para UserControls (.ctl) y componentes ActiveX.
+/// Objeto PropertyBag ejecutable en tiempo de diseño y ejecución para UserControls (.ctl) y componentes ActiveX.
 /// Implementa ILiveControl para permitir llamadas directas a PropBag.ReadProperty y PropBag.WriteProperty en código VB6,
-/// así como la serialización y deserialización binaria de su contenido (Contents).
+/// realizando coerción fiel al tipo del valor por defecto (Boolean, Long/OLE_COLOR, Single, Double, StdFont, Byte()).
 /// </summary>
 public sealed class VbPropertyBagRuntime : ILiveControl
 {
@@ -26,7 +27,7 @@ public sealed class VbPropertyBagRuntime : ILiveControl
         {
             foreach (var kvp in initialStringProperties)
             {
-                _properties[kvp.Key] = VbValue.FromString(kvp.Value);
+                _properties[kvp.Key] = VbUserControlDesignSandbox.ParsePropertyStringToVbValue(kvp.Value);
             }
         }
     }
@@ -41,8 +42,14 @@ public sealed class VbPropertyBagRuntime : ILiveControl
 
     public VbValue ReadProperty(string name, VbValue? defaultValue = null)
     {
-        if (string.IsNullOrWhiteSpace(name)) return defaultValue ?? VbValue.Empty;
-        return _properties.TryGetValue(name, out var val) ? val : (defaultValue ?? VbValue.Empty);
+        VbValue fallback = CloneIfStdFont(defaultValue ?? VbValue.Empty);
+        if (string.IsNullOrWhiteSpace(name))
+            return fallback;
+
+        if (!_properties.TryGetValue(name, out var stored) || stored.IsEmpty)
+            return fallback;
+
+        return CoerceToDefaultType(stored, fallback);
     }
 
     public void WriteProperty(string name, VbValue value, VbValue? defaultValue = null)
@@ -74,6 +81,10 @@ public sealed class VbPropertyBagRuntime : ILiveControl
                 if (value.RawValue is byte[] bytes)
                 {
                     DeserializeFromBytes(bytes);
+                }
+                else if (value.RawValue is VbArray vbArr)
+                {
+                    DeserializeFromBytes(vbArr.ToByteArray());
                 }
                 break;
 
@@ -115,31 +126,87 @@ public sealed class VbPropertyBagRuntime : ILiveControl
         }
     }
 
-    /// <summary>
-    /// Serializa los pares clave-valor a un bloque binario canónico para persistencia en .ctx / .frx.
-    /// </summary>
+    public static VbValue CoerceToDefaultType(VbValue stored, VbValue fallback)
+    {
+        if (stored.RawValue is byte[] rawBytes)
+        {
+            return VbValue.FromObject(VbArray.FromByteArray(rawBytes));
+        }
+
+        if (stored.RawValue is VbDynamicObject dynObj && dynObj.TypeName.Equals("StdFont", StringComparison.OrdinalIgnoreCase))
+        {
+            return CloneIfStdFont(stored);
+        }
+
+        if (fallback.IsEmpty)
+            return stored;
+
+        // Si el valor esperado es un objeto StdFont y lo guardado no es un objeto, devolver el fallback clonado
+        if (fallback.RawValue is VbDynamicObject fbObj && fbObj.TypeName.Equals("StdFont", StringComparison.OrdinalIgnoreCase))
+        {
+            return stored.VarType == VbVarType.Object && stored.RawValue != null ? stored : fallback;
+        }
+
+        // Si viene como cadena cruda de .frm (ej. "-1  'True", "&H8000000F&", "\"Hola\"")
+        if (stored.VarType == VbVarType.String && fallback.VarType != VbVarType.String)
+        {
+            stored = VbUserControlDesignSandbox.ParsePropertyStringToVbValue(stored.AsString());
+        }
+
+        return fallback.VarType switch
+        {
+            VbVarType.Boolean => VbValue.FromBoolean(stored.AsBoolean()),
+            VbVarType.Integer => VbValue.FromInteger(unchecked((short)stored.AsLong())),
+            VbVarType.Long => VbValue.FromLong(stored.AsLong()),
+            VbVarType.Single => VbValue.FromSingle((float)stored.AsDouble()),
+            VbVarType.Double => VbValue.FromDouble(stored.AsDouble()),
+            VbVarType.String => VbValue.FromString(UnquoteFrmString(stored.AsString())),
+            _ => stored
+        };
+    }
+
+    private static string UnquoteFrmString(string raw)
+    {
+        if (raw.Length >= 2 && raw.StartsWith('"') && raw.EndsWith('"'))
+            return raw[1..^1];
+        return raw;
+    }
+
+    private static VbValue CloneIfStdFont(VbValue val)
+    {
+        if (val.RawValue is VbDynamicObject dyn && dyn.TypeName.Equals("StdFont", StringComparison.OrdinalIgnoreCase))
+        {
+            var copy = new VbDynamicObject(dyn.Name, "StdFont");
+            copy.SetProperty("Name", dyn.GetProperty("Name"));
+            copy.SetProperty("Size", dyn.GetProperty("Size"));
+            copy.SetProperty("Bold", dyn.GetProperty("Bold"));
+            copy.SetProperty("Italic", dyn.GetProperty("Italic"));
+            copy.SetProperty("Underline", dyn.GetProperty("Underline"));
+            copy.SetProperty("Strikethrough", dyn.GetProperty("Strikethrough"));
+            copy.SetProperty("Weight", dyn.GetProperty("Weight"));
+            copy.SetProperty("Charset", dyn.GetProperty("Charset"));
+            return VbValue.FromObject(copy);
+        }
+        return val;
+    }
+
     public byte[] SerializeToBytes()
     {
         using var ms = new MemoryStream();
         using var bw = new BinaryWriter(ms, Encoding.UTF8);
 
-        // Cabecera: Firma "VB7P" + cantidad de entradas
         bw.Write(Encoding.ASCII.GetBytes("VB7P"));
         bw.Write(_properties.Count);
 
         foreach (var kvp in _properties)
         {
             bw.Write(kvp.Key);
-            string strVal = kvp.Value.AsString();
-            bw.Write(strVal);
+            bw.Write(kvp.Value.AsString());
         }
 
         return ms.ToArray();
     }
 
-    /// <summary>
-    /// Deserializa pares clave-valor desde un bloque binario persistido.
-    /// </summary>
     public void DeserializeFromBytes(byte[] data)
     {
         if (data == null || data.Length < 8) return;
@@ -155,7 +222,7 @@ public sealed class VbPropertyBagRuntime : ILiveControl
         {
             string key = br.ReadString();
             string val = br.ReadString();
-            _properties[key] = VbValue.FromString(val);
+            _properties[key] = VbUserControlDesignSandbox.ParsePropertyStringToVbValue(val);
         }
     }
 }

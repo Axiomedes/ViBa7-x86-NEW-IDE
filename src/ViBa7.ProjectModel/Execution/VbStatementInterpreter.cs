@@ -142,6 +142,10 @@ public class VbStatementInterpreter
         int baseLineNumber = 1)
     {
         string line = rawLine.Trim();
+        if (line.StartsWith("Attribute ", StringComparison.OrdinalIgnoreCase))
+        {
+            return FlowSignal.Normal;
+        }
 
         // Eliminar comentarios al final de la línea si no están dentro de comillas
         line = StripTrailingComment(line);
@@ -169,6 +173,7 @@ public class VbStatementInterpreter
         // 2. Sentencias Exit ...
         if (line.Equals("Exit Sub", StringComparison.OrdinalIgnoreCase)) return FlowSignal.ExitSub;
         if (line.Equals("Exit Function", StringComparison.OrdinalIgnoreCase)) return FlowSignal.ExitFunction;
+        if (line.Equals("Exit Property", StringComparison.OrdinalIgnoreCase)) return FlowSignal.ExitFunction;
         if (line.Equals("Exit For", StringComparison.OrdinalIgnoreCase)) return FlowSignal.ExitFor;
         if (line.Equals("Exit Do", StringComparison.OrdinalIgnoreCase)) return FlowSignal.ExitDo;
 
@@ -177,6 +182,18 @@ public class VbStatementInterpreter
         {
             _context.State = ExecutionState.Stopped;
             return FlowSignal.EndExecution;
+        }
+
+        // 3b. Sentencia Stop (pausa la ejecución como un breakpoint en VB6)
+        if (line.Equals("Stop", StringComparison.OrdinalIgnoreCase))
+        {
+            int stopLine = baseLineNumber + nextLineIndex;
+            _context.TriggerBreakpoint(sourceFile ?? string.Empty, stopLine);
+            if (_context.State == ExecutionState.Stopped)
+            {
+                return FlowSignal.EndExecution;
+            }
+            return FlowSignal.Normal;
         }
 
         // 4. Debug.Print
@@ -194,11 +211,28 @@ public class VbStatementInterpreter
             return FlowSignal.Normal;
         }
 
-        // 6. Declaraciones Dim / Static
+        // 6. Declaraciones Dim / Static / ReDim
         if (line.StartsWith("Dim ", StringComparison.OrdinalIgnoreCase) || line.StartsWith("Static ", StringComparison.OrdinalIgnoreCase))
         {
             ExecuteDim(line);
             return FlowSignal.Normal;
+        }
+
+        if (line.StartsWith("ReDim ", StringComparison.OrdinalIgnoreCase))
+        {
+            ExecuteReDim(line);
+            return FlowSignal.Normal;
+        }
+
+        if (line.StartsWith("Const ", StringComparison.OrdinalIgnoreCase))
+        {
+            ExecuteConst(line);
+            return FlowSignal.Normal;
+        }
+
+        if (line.StartsWith("With ", StringComparison.OrdinalIgnoreCase) && enclosingLines != null)
+        {
+            return ExecuteWithBlock(line, enclosingLines, ref nextLineIndex, sourceFile, baseLineNumber);
         }
 
         // 7. Bucle For ... Next
@@ -235,7 +269,7 @@ public class VbStatementInterpreter
         if (line.StartsWith("Call ", StringComparison.OrdinalIgnoreCase))
         {
             string callExpr = line[5..].Trim();
-            VbExpressionEvaluator.Evaluate(callExpr, _context);
+            ExecuteSubInvocation(callExpr);
             return FlowSignal.Normal;
         }
 
@@ -273,6 +307,11 @@ public class VbStatementInterpreter
         }
 
         // 15. Invocación directa de método o subrutina sin Call: ej. `MsgBox "Hola"` o `MiSub 1, 2`
+        if (TryExecuteGraphicsStatement(line))
+        {
+            return FlowSignal.Normal;
+        }
+
         ExecuteSubInvocation(line);
 
         return FlowSignal.Normal;
@@ -387,23 +426,231 @@ public class VbStatementInterpreter
         int spaceIdx = line.IndexOf(' ');
         string decls = line[(spaceIdx + 1)..].Trim();
 
-        foreach (var decl in decls.Split(','))
+        foreach (var decl in SplitCommaArguments(decls))
         {
             string d = decl.Trim();
+            if (string.IsNullOrEmpty(d)) continue;
+
             int asIdx = d.IndexOf(" As ", StringComparison.OrdinalIgnoreCase);
-            string varName = asIdx > 0 ? d[..asIdx].Trim() : d;
+            string rawNamePart = asIdx > 0 ? d[..asIdx].Trim() : d;
+            string typeName = asIdx > 0 ? d[(asIdx + 4)..].Trim() : string.Empty;
+            if (typeName.StartsWith("New ", StringComparison.OrdinalIgnoreCase))
+            {
+                typeName = typeName[4..].Trim();
+            }
+
+            string varName = rawNamePart;
+            bool isArrayDecl = false;
+            string? boundsExpr = null;
+
+            int openParen = rawNamePart.IndexOf('(');
+            int closeParen = rawNamePart.LastIndexOf(')');
+            if (openParen > 0 && closeParen >= openParen)
+            {
+                isArrayDecl = true;
+                varName = rawNamePart[..openParen].Trim();
+                boundsExpr = rawNamePart[(openParen + 1)..closeParen].Trim();
+            }
+
+            VbValue initialVal = CreateInitialVariableValue(varName, typeName, isArrayDecl, boundsExpr);
 
             if (isStatic && _context.CurrentFrame != null)
             {
                 string staticKey = VbExecutionContext.GetStaticVarKey(_context.CurrentFrame.ProcedureName, varName);
                 if (!_context.StaticVariables.ContainsKey(staticKey))
                 {
-                    _context.StaticVariables[staticKey] = VbValue.Empty;
+                    _context.StaticVariables[staticKey] = initialVal;
                 }
+            }
+            else if (_context.CurrentFrame != null)
+            {
+                _context.CurrentFrame.LocalVariables[varName] = initialVal;
             }
             else
             {
-                _context.SetVariable(varName, VbValue.Empty);
+                _context.SetVariable(varName, initialVal);
+            }
+        }
+    }
+
+    private void ExecuteReDim(string line)
+    {
+        string rest = line["ReDim ".Length..].Trim();
+        bool preserve = false;
+        if (rest.StartsWith("Preserve ", StringComparison.OrdinalIgnoreCase))
+        {
+            preserve = true;
+            rest = rest["Preserve ".Length..].Trim();
+        }
+
+        foreach (var clause in SplitCommaArguments(rest))
+        {
+            string c = clause.Trim();
+            if (string.IsNullOrEmpty(c)) continue;
+
+            int asIdx = c.IndexOf(" As ", StringComparison.OrdinalIgnoreCase);
+            string targetPart = asIdx > 0 ? c[..asIdx].Trim() : c;
+            string explicitType = asIdx > 0 ? c[(asIdx + 4)..].Trim() : string.Empty;
+
+            int openParen = targetPart.IndexOf('(');
+            int closeParen = targetPart.LastIndexOf(')');
+            if (openParen <= 0 || closeParen <= openParen) continue;
+
+            string varName = targetPart[..openParen].Trim();
+            string boundsStr = targetPart[(openParen + 1)..closeParen].Trim();
+
+            var (lb, ub) = ParseArrayBounds(boundsStr);
+            var existing = _context.GetVariable(varName);
+
+            if (existing.RawValue is VbArray existingArr)
+            {
+                string elemType = existingArr.ElementTypeName;
+                existingArr.Resize(lb, ub, preserve, () => CreateDefaultForType(elemType, elemType));
+            }
+            else
+            {
+                string elemType = !string.IsNullOrEmpty(explicitType) ? explicitType : "Variant";
+                var newArr = new VbArray(elemType, lb, ub, () => CreateDefaultForType(elemType, elemType));
+                _context.SetVariable(varName, VbValue.FromObject(newArr));
+            }
+        }
+    }
+
+    private (int LBound, int UBound) ParseArrayBounds(string boundsStr)
+    {
+        // Si es multidimensional (a, b), tomamos la primera dimensión o el producto total de elementos
+        var dims = SplitCommaArguments(boundsStr);
+        if (dims.Count == 0 || string.IsNullOrWhiteSpace(dims[0]))
+            return (0, -1);
+
+        string firstDim = dims[0].Trim();
+        int toIdx = IndexOfKeyword(firstDim, "To");
+        if (toIdx > 0)
+        {
+            int lb = VbExpressionEvaluator.Evaluate(firstDim[..toIdx].Trim(), _context).AsLong();
+            int ub = VbExpressionEvaluator.Evaluate(firstDim[(toIdx + 2)..].Trim(), _context).AsLong();
+            return (lb, ub);
+        }
+
+        int upper = VbExpressionEvaluator.Evaluate(firstDim, _context).AsLong();
+        return (0, upper);
+    }
+
+    private VbValue CreateInitialVariableValue(string varName, string typeName, bool isArray, string? boundsExpr)
+    {
+        if (isArray)
+        {
+            string elemType = string.IsNullOrWhiteSpace(typeName) ? "Variant" : typeName;
+            if (string.IsNullOrWhiteSpace(boundsExpr))
+            {
+                return VbValue.FromObject(new VbArray(elemType));
+            }
+            var (lb, ub) = ParseArrayBounds(boundsExpr);
+            return VbValue.FromObject(new VbArray(elemType, lb, ub, () => CreateDefaultForType(elemType, elemType)));
+        }
+
+        return CreateDefaultForType(varName, typeName);
+    }
+
+    private VbValue CreateDefaultForType(string varName, string typeName)
+    {
+        if (string.IsNullOrWhiteSpace(typeName))
+            return VbValue.Empty;
+
+        switch (typeName.ToUpperInvariant())
+        {
+            case "INTEGER":
+                return VbValue.FromInteger(0);
+            case "LONG" or "BYTE" or "OLE_COLOR":
+                return VbValue.FromLong(0);
+            case "SINGLE":
+                return VbValue.FromSingle(0f);
+            case "DOUBLE":
+                return VbValue.FromDouble(0.0);
+            case "CURRENCY":
+                return VbValue.FromCurrency(0m);
+            case "STRING":
+                return VbValue.FromString(string.Empty);
+            case "BOOLEAN":
+                return VbValue.False;
+            case "DATE":
+                return VbValue.FromDate(DateTime.MinValue);
+            case "VARIANT":
+                return VbValue.Empty;
+            case "OBJECT" or "STDFONT" or "STDPICTURE" or "IPICTUREDISP" or "IFONTDISP":
+                return VbValue.Nothing;
+            default:
+                if (_context.NativeDeclares.UdtRegistry.IsKnownUdt(typeName))
+                {
+                    return VbValue.FromObject(_context.NativeDeclares.UdtRegistry.CreateInstance(varName, typeName));
+                }
+                // Si el nombre coincide con una constante Enum conocida en el módulo, es un entero Enum (0), no UDT
+                if (_context.ModuleVariables.ContainsKey($"__EnumType_{typeName}"))
+                {
+                    return VbValue.FromLong(0);
+                }
+                return VbValue.FromObject(new VbDynamicObject(varName, typeName));
+        }
+    }
+
+    private void ExecuteConst(string line)
+    {
+        string rest = line["Const ".Length..].Trim();
+        foreach (var part in SplitCommaArguments(rest))
+        {
+            var m = Regex.Match(part, @"^([a-zA-Z0-9_]+)\s*(?:As\s+[a-zA-Z0-9_]+)?\s*=\s*(.+)$", RegexOptions.IgnoreCase);
+            if (m.Success)
+            {
+                string cName = m.Groups[1].Value.Trim();
+                var cVal = VbExpressionEvaluator.Evaluate(m.Groups[2].Value.Trim(), _context);
+                _context.SetVariable(cName, cVal);
+            }
+        }
+    }
+
+    private FlowSignal ExecuteWithBlock(
+        string line,
+        IReadOnlyList<string> lines,
+        ref int nextLineIndex,
+        string? sourceFile,
+        int baseLineNumber)
+    {
+        string targetExpr = line["With ".Length..].Trim();
+        var targetVal = VbExpressionEvaluator.Evaluate(targetExpr, _context);
+        if (targetVal.IsEmpty && Regex.IsMatch(targetExpr, @"^[a-zA-Z_][a-zA-Z0-9_]*$"))
+        {
+            targetVal = VbValue.FromObject(new VbDynamicObject(targetExpr));
+            _context.SetVariable(targetExpr, targetVal);
+        }
+
+        int bodyStartIndex = nextLineIndex;
+        var body = new List<string>();
+        int depth = 1;
+
+        while (nextLineIndex < lines.Count)
+        {
+            string curLine = lines[nextLineIndex++];
+            string upper = StripTrailingComment(curLine.Trim()).ToUpperInvariant();
+            if (upper.StartsWith("WITH ")) depth++;
+            else if (upper.StartsWith("END WITH") || upper == "ENDWITH")
+            {
+                depth--;
+                if (depth == 0) break;
+            }
+            body.Add(curLine);
+        }
+
+        _context.WithStack.Push(targetVal);
+        try
+        {
+            int bIdx = 0;
+            return ExecuteBlockInternal(body, ref bIdx, sourceFile, baseLineNumber + bodyStartIndex);
+        }
+        finally
+        {
+            if (_context.WithStack.Count > 0)
+            {
+                _context.WithStack.Pop();
             }
         }
     }
@@ -421,6 +668,35 @@ public class VbStatementInterpreter
         // Si es asignación a propiedad de control u objeto encadenado:
         // ej. `Text1.Text = "Hola"`, `MSFlexGrid1.TextMatrix(r, c) = "X"`, `ListView1.ListItems(1).SubItems(1) = "Y"`
         int dot = FindLastTopLevelDot(target);
+        if (dot == 0 && _context.WithStack.Count > 0 && _context.WithStack.Peek().RawValue is ILiveControl withTargetCtrl)
+        {
+            string propName = target[1..].Trim();
+            int openParen = propName.IndexOf('(');
+            int closeParen = propName.LastIndexOf(')');
+            if (openParen > 0 && closeParen > openParen && closeParen == propName.Length - 1)
+            {
+                string basePropName = propName[..openParen].Trim();
+                string insideArgs = propName[(openParen + 1)..closeParen].Trim();
+                var indexArgs = new List<VbValue>();
+                if (!string.IsNullOrWhiteSpace(insideArgs))
+                {
+                    foreach (var argExpr in SplitCommaArguments(insideArgs))
+                    {
+                        indexArgs.Add(VbExpressionEvaluator.Evaluate(argExpr, _context));
+                    }
+                }
+                withTargetCtrl.SetIndexedProperty(basePropName, indexArgs.ToArray(), value);
+                return;
+            }
+            if (ReferenceEquals(withTargetCtrl, _context.ImplicitTarget) &&
+                _context.PropertyLetInvoker != null &&
+                _context.PropertyLetInvoker(propName, value))
+            {
+                return;
+            }
+            withTargetCtrl.SetProperty(propName, value);
+            return;
+        }
         if (dot > 0)
         {
             string objName = target[..dot].Trim();
@@ -430,27 +706,48 @@ public class VbStatementInterpreter
                 ? VbExpressionEvaluator.Evaluate(objName, _context)
                 : _context.GetVariable(objName);
 
+            if (obj.IsEmpty && Regex.IsMatch(objName, @"^[a-zA-Z_][a-zA-Z0-9_]*$"))
+            {
+                var dynObj = new VbDynamicObject(objName);
+                obj = VbValue.FromObject(dynObj);
+                _context.SetVariable(objName, obj);
+            }
+
             if (obj.RawValue is ILiveControl ctrl)
             {
                 int openParen = propName.IndexOf('(');
                 int closeParen = propName.LastIndexOf(')');
-                if (openParen > 0 && closeParen > openParen && closeParen == propName.Length - 1)
+                if (openParen > 0 && closeParen >= openParen && closeParen == propName.Length - 1)
                 {
                     string basePropName = propName[..openParen].Trim();
                     string insideArgs = propName[(openParen + 1)..closeParen].Trim();
-                    var indexArgs = new List<VbValue>();
-                    if (!string.IsNullOrWhiteSpace(insideArgs))
+                    if (string.IsNullOrWhiteSpace(insideArgs))
                     {
+                        // Sintaxis del asistente VB6: `UserControl.Enabled() = New_Enabled`
+                        propName = basePropName;
+                    }
+                    else
+                    {
+                        var indexArgs = new List<VbValue>();
                         foreach (var argExpr in SplitCommaArguments(insideArgs))
                         {
                             indexArgs.Add(VbExpressionEvaluator.Evaluate(argExpr, _context));
                         }
-                    }
 
-                    ctrl.SetIndexedProperty(basePropName, indexArgs.ToArray(), value);
-                    return;
+                        ctrl.SetIndexedProperty(basePropName, indexArgs.ToArray(), value);
+                        return;
+                    }
                 }
 
+                // `UserControl.Prop = val` accede siempre a la superficie base UserControl, nunca re-entra Property Let Prop
+                if (!objName.Equals("UserControl", StringComparison.OrdinalIgnoreCase) &&
+                    ReferenceEquals(ctrl, _context.ImplicitTarget) &&
+                    !string.Equals(_context.CurrentFrame?.ProcedureName, propName, StringComparison.OrdinalIgnoreCase) &&
+                    _context.PropertyLetInvoker != null &&
+                    _context.PropertyLetInvoker(propName, value))
+                {
+                    return;
+                }
                 ctrl.SetProperty(propName, value);
                 return;
             }
@@ -463,7 +760,85 @@ public class VbStatementInterpreter
             }
         }
 
-        // Asignación a variable local o global
+        // Asignación a arreglo indexado `arr(idx) = val` o arreglo completo `bColors() = val`
+        int targetOpenParen = target.IndexOf('(');
+        int targetCloseParen = target.LastIndexOf(')');
+        if (dot < 0 && targetOpenParen > 0 && targetCloseParen >= targetOpenParen && targetCloseParen == target.Length - 1)
+        {
+            string arrName = target[..targetOpenParen].Trim();
+            string inside = target[(targetOpenParen + 1)..targetCloseParen].Trim();
+
+            if (string.IsNullOrEmpty(inside))
+            {
+                // `bColors() = ...`
+                if (value.RawValue is byte[] rawBytes)
+                {
+                    _context.SetVariable(arrName, VbValue.FromObject(VbArray.FromByteArray(rawBytes)));
+                    return;
+                }
+                if (value.RawValue is VbArray rhsArr)
+                {
+                    _context.SetVariable(arrName, VbValue.FromObject(rhsArr.Clone()));
+                    return;
+                }
+                _context.SetVariable(arrName, VbValue.FromObject(new VbArray("Byte")));
+                return;
+            }
+
+            var existingContainer = _context.GetVariable(arrName);
+            if (existingContainer.RawValue is VbArray targetVbArr)
+            {
+                int idx = VbExpressionEvaluator.Evaluate(inside, _context).AsLong();
+                targetVbArr.SetElement(idx, value);
+                return;
+            }
+            if (existingContainer.RawValue is ILiveControl indexedCtrl)
+            {
+                var idxArgs = new List<VbValue>();
+                foreach (var aExpr in SplitCommaArguments(inside))
+                {
+                    idxArgs.Add(VbExpressionEvaluator.Evaluate(aExpr, _context));
+                }
+                indexedCtrl.SetIndexedProperty(string.Empty, idxArgs.ToArray(), value);
+                return;
+            }
+        }
+
+        if (value.RawValue is byte[] directBytes &&
+            _context.GetVariable(target).RawValue is VbArray)
+        {
+            _context.SetVariable(target, VbValue.FromObject(VbArray.FromByteArray(directBytes)));
+            return;
+        }
+
+        if (value.RawValue is VbArray assignedArr &&
+            !string.Equals(_context.CurrentFrame?.ProcedureName, target, StringComparison.OrdinalIgnoreCase))
+        {
+            _context.SetVariable(target, VbValue.FromObject(assignedArr.Clone()));
+            return;
+        }
+
+        // Asignación a propiedad implícita de UserControl/Form o variable local/global
+        bool isExistingVar =
+            (_context.CurrentFrame != null && _context.CurrentFrame.LocalVariables.ContainsKey(target)) ||
+            _context.ModuleVariables.ContainsKey(target) ||
+            (_context.CurrentFrame != null && _context.StaticVariables.ContainsKey(VbExecutionContext.GetStaticVarKey(_context.CurrentFrame.ProcedureName, target))) ||
+            string.Equals(_context.CurrentFrame?.ProcedureName, target, StringComparison.OrdinalIgnoreCase);
+
+        if (!isExistingVar)
+        {
+            if (_context.PropertyLetInvoker != null && _context.PropertyLetInvoker(target, value))
+            {
+                return;
+            }
+            if (_context.ImplicitTarget != null &&
+                _context.ImplicitTarget.InvokeMethod("__HasSurfaceProperty", [VbValue.FromString(target)]).AsBoolean())
+            {
+                _context.ImplicitTarget.SetProperty(target, value);
+                return;
+            }
+        }
+
         _context.SetVariable(target, value);
     }
 
@@ -492,11 +867,14 @@ public class VbStatementInterpreter
         argsStr = StripOutermostParentheses(argsStr);
 
         var args = new List<VbValue>();
+        var bindings = new List<VbArgumentBinding>();
         if (!string.IsNullOrWhiteSpace(argsStr))
         {
             foreach (var a in SplitCommaArguments(argsStr))
             {
-                args.Add(VbExpressionEvaluator.Evaluate(a, _context));
+                var binding = VbExpressionEvaluator.EvaluateArgumentBinding(a, _context);
+                bindings.Add(binding);
+                args.Add(binding.Value);
             }
         }
 
@@ -521,6 +899,12 @@ public class VbStatementInterpreter
         // Si es método de objeto/control o colección encadenada:
         // ej. `Command1.SetFocus`, `TreeView1.Nodes.Add , , "k", "Texto"`, `ListView1.ListItems(1).EnsureVisible`
         int dot = FindLastTopLevelDot(subName);
+        if (dot == 0 && _context.WithStack.Count > 0 && _context.WithStack.Peek().RawValue is ILiveControl withSubCtrl)
+        {
+            string methodName = subName[1..].Trim();
+            withSubCtrl.InvokeMethod(methodName, args.ToArray());
+            return;
+        }
         if (dot > 0)
         {
             string objName = subName[..dot].Trim();
@@ -530,6 +914,13 @@ public class VbStatementInterpreter
                 ? VbExpressionEvaluator.Evaluate(objName, _context)
                 : _context.GetVariable(objName);
 
+            if (obj.IsEmpty && Regex.IsMatch(objName, @"^[a-zA-Z_][a-zA-Z0-9_]*$"))
+            {
+                var dynObj = new VbDynamicObject(objName);
+                obj = VbValue.FromObject(dynObj);
+                _context.SetVariable(objName, obj);
+            }
+
             if (obj.RawValue is ILiveControl ctrl)
             {
                 ctrl.InvokeMethod(methodName, args.ToArray());
@@ -537,8 +928,163 @@ public class VbStatementInterpreter
             }
         }
 
-        // Probar si existe en el runtime
-        VbRuntimeFunctions.TryInvoke(subName, args.ToArray(), out _);
+        // Primero probar Declare nativo o procedimiento VB6 definido en el módulo (con soporte ByRef)
+        if (_context.BoundProcedureInvoker != null)
+        {
+            var (handled, _) = _context.BoundProcedureInvoker(subName, bindings);
+            if (handled)
+            {
+                VbExpressionEvaluator.CommitArgumentBindings(bindings, _context);
+                return;
+            }
+        }
+
+        // Probar si existe en el runtime intrínseco
+        if (VbRuntimeFunctions.TryInvoke(subName, args.ToArray(), out _))
+        {
+            return;
+        }
+
+        if (_context.ProcedureInvoker != null)
+        {
+            var argsArr = args.ToArray();
+            var (handled, _) = _context.ProcedureInvoker(subName, argsArr);
+            if (handled)
+            {
+                for (int i = 0; i < argsArr.Length && i < bindings.Count; i++)
+                {
+                    if (!string.IsNullOrEmpty(bindings[i].VariableName) && !bindings[i].ForceByVal)
+                    {
+                        _context.SetVariable(bindings[i].VariableName!, argsArr[i]);
+                    }
+                }
+                return;
+            }
+        }
+
+        if (_context.ImplicitTarget != null)
+        {
+            _context.ImplicitTarget.InvokeMethod(subName, args.ToArray());
+        }
+    }
+
+    private bool TryExecuteGraphicsStatement(string line)
+    {
+        string work = line.Trim();
+        ILiveControl? target = _context.ImplicitTarget;
+
+        // Comprobar si tiene prefijo de objeto (ej. UserControl.Line, Me.Circle, pic.PSet, .Line)
+        var prefixMatch = Regex.Match(work, @"^(?:([a-zA-Z_][a-zA-Z0-9_]*)\.|(\.))\s*(Line|Circle|PSet|Print|Cls)\b(.*)$", RegexOptions.IgnoreCase);
+        if (prefixMatch.Success)
+        {
+            if (prefixMatch.Groups[2].Success)
+            {
+                target = _context.WithStack.Count > 0 ? _context.WithStack.Peek().RawValue as ILiveControl : target;
+            }
+            else
+            {
+                string objName = prefixMatch.Groups[1].Value;
+                target = _context.GetVariable(objName).RawValue as ILiveControl ?? target;
+            }
+            work = prefixMatch.Groups[3].Value + prefixMatch.Groups[4].Value;
+        }
+
+        if (target == null) return false;
+
+        if (work.Equals("Cls", StringComparison.OrdinalIgnoreCase))
+        {
+            target.InvokeMethod("Cls", Array.Empty<VbValue>());
+            return true;
+        }
+
+        // Line [Step](x1, y1)-[Step](x2, y2)[, [color][, [B|BF]]] o Line -(x2, y2)[, color]
+        var lineMatch = Regex.Match(
+            work,
+            @"^Line\s*(?:(?:Step\s*)?\(([^,]+),([^)]+)\)\s*)?-\s*(?:Step\s*)?\(([^,]+),([^)]+)\)\s*(?:,\s*(.*))?$",
+            RegexOptions.IgnoreCase);
+        if (lineMatch.Success)
+        {
+            var x1 = lineMatch.Groups[1].Success
+                ? VbExpressionEvaluator.Evaluate(lineMatch.Groups[1].Value.Trim(), _context)
+                : target.GetProperty("CurrentX");
+            var y1 = lineMatch.Groups[2].Success
+                ? VbExpressionEvaluator.Evaluate(lineMatch.Groups[2].Value.Trim(), _context)
+                : target.GetProperty("CurrentY");
+            var x2 = VbExpressionEvaluator.Evaluate(lineMatch.Groups[3].Value.Trim(), _context);
+            var y2 = VbExpressionEvaluator.Evaluate(lineMatch.Groups[4].Value.Trim(), _context);
+            VbValue colorVal = VbValue.Empty;
+            VbValue boxFlags = VbValue.FromString(string.Empty);
+            if (lineMatch.Groups[5].Success && !string.IsNullOrWhiteSpace(lineMatch.Groups[5].Value))
+            {
+                var tailParts = SplitCommaArguments(lineMatch.Groups[5].Value);
+                if (tailParts.Count > 0 && !string.IsNullOrWhiteSpace(tailParts[0]))
+                {
+                    colorVal = VbExpressionEvaluator.Evaluate(tailParts[0].Trim(), _context);
+                }
+                if (tailParts.Count > 1 && !string.IsNullOrWhiteSpace(tailParts[1]))
+                {
+                    boxFlags = VbValue.FromString(tailParts[1].Trim().ToUpperInvariant());
+                }
+            }
+
+            target.InvokeMethod("__VbLine", [x1, y1, x2, y2, colorVal, boxFlags]);
+            return true;
+        }
+
+        // Circle [Step](x, y), radius[, [color]...]
+        var circleMatch = Regex.Match(
+            work,
+            @"^Circle\s*(?:Step\s*)?\(([^,]+),([^)]+)\)\s*,\s*(.+)$",
+            RegexOptions.IgnoreCase);
+        if (circleMatch.Success)
+        {
+            var cx = VbExpressionEvaluator.Evaluate(circleMatch.Groups[1].Value.Trim(), _context);
+            var cy = VbExpressionEvaluator.Evaluate(circleMatch.Groups[2].Value.Trim(), _context);
+            var tailParts = SplitCommaArguments(circleMatch.Groups[3].Value);
+            var radius = tailParts.Count > 0 && !string.IsNullOrWhiteSpace(tailParts[0])
+                ? VbExpressionEvaluator.Evaluate(tailParts[0].Trim(), _context)
+                : VbValue.FromDouble(100);
+            var colorVal = tailParts.Count > 1 && !string.IsNullOrWhiteSpace(tailParts[1])
+                ? VbExpressionEvaluator.Evaluate(tailParts[1].Trim(), _context)
+                : VbValue.Empty;
+
+            target.InvokeMethod("__VbCircle", [cx, cy, radius, colorVal]);
+            return true;
+        }
+
+        // PSet [Step](x, y)[, color]
+        var psetMatch = Regex.Match(
+            work,
+            @"^PSet\s*(?:Step\s*)?\(([^,]+),([^)]+)\)\s*(?:,\s*(.+))?$",
+            RegexOptions.IgnoreCase);
+        if (psetMatch.Success)
+        {
+            var px = VbExpressionEvaluator.Evaluate(psetMatch.Groups[1].Value.Trim(), _context);
+            var py = VbExpressionEvaluator.Evaluate(psetMatch.Groups[2].Value.Trim(), _context);
+            var colorVal = psetMatch.Groups[3].Success && !string.IsNullOrWhiteSpace(psetMatch.Groups[3].Value)
+                ? VbExpressionEvaluator.Evaluate(psetMatch.Groups[3].Value.Trim(), _context)
+                : VbValue.Empty;
+
+            target.InvokeMethod("__VbPSet", [px, py, colorVal]);
+            return true;
+        }
+
+        // Print expr (cuando no es Print #archivo)
+        if (work.StartsWith("Print ", StringComparison.OrdinalIgnoreCase) && !work[6..].TrimStart().StartsWith('#'))
+        {
+            string printExpr = work[6..].Trim();
+            bool trailingSemi = printExpr.EndsWith(';');
+            var parts = SplitPrintArguments(printExpr);
+            var sb = new System.Text.StringBuilder();
+            foreach (var p in parts)
+            {
+                sb.Append(VbExpressionEvaluator.Evaluate(p, _context).AsString());
+            }
+            target.InvokeMethod("__VbPrint", [VbValue.FromString(sb.ToString()), VbValue.FromBoolean(trailingSemi)]);
+            return true;
+        }
+
+        return false;
     }
 
     private static int FindLastTopLevelDot(string expr)

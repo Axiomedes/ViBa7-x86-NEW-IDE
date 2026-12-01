@@ -19,6 +19,7 @@ public static class VbControlMemberCatalog
     private static readonly Dictionary<string, List<VbSymbolItem>> _dynamicControlMembers = new(StringComparer.OrdinalIgnoreCase);
     private static readonly List<OcxLibraryInfo> _registeredOcxLibraries = [];
     private static readonly HashSet<string> _attemptedRegistryLookups = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly HashSet<string> _registeredUserControlTypes = new(StringComparer.OrdinalIgnoreCase);
     private static readonly List<VbSymbolItem> _formMembers = [];
 
     static VbControlMemberCatalog()
@@ -653,6 +654,80 @@ public static class VbControlMemberCatalog
     }
 
     /// <summary>
+    /// Obtiene la información completa del componente OCX (incluyendo IID de eventos y lista de eventos)
+    /// registrado dinámicamente en el catálogo.
+    /// </summary>
+    public static bool TryGetOcxControlInfo(string typeName, out OcxControlInfo? componentInfo)
+    {
+        componentInfo = null;
+        if (string.IsNullOrWhiteSpace(typeName)) return false;
+
+        lock (_syncLock)
+        {
+            string clean = typeName.Trim();
+            int dot = clean.LastIndexOf('.');
+            string? libPrefix = dot > 0 ? clean[..dot] : null;
+            string shortName = dot >= 0 && dot < clean.Length - 1 ? clean[(dot + 1)..] : clean;
+
+            foreach (var lib in _registeredOcxLibraries)
+            {
+                if (libPrefix != null &&
+                    !string.IsNullOrEmpty(lib.LibraryName) &&
+                    !lib.LibraryName.Equals(libPrefix, StringComparison.OrdinalIgnoreCase) &&
+                    !Path.GetFileNameWithoutExtension(lib.FilePath).Equals(libPrefix, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                var ctrl = lib.Controls.FirstOrDefault(c =>
+                    c.Name.Equals(shortName, StringComparison.OrdinalIgnoreCase) ||
+                    c.Name.Equals(clean, StringComparison.OrdinalIgnoreCase) ||
+                    (!string.IsNullOrEmpty(c.Clsid) && c.Clsid.Equals(clean, StringComparison.OrdinalIgnoreCase)));
+
+                if (ctrl != null)
+                {
+                    componentInfo = ctrl;
+                    return true;
+                }
+            }
+
+            // Segunda pasada sin restricción de prefijo
+            foreach (var lib in _registeredOcxLibraries)
+            {
+                var ctrl = lib.Controls.FirstOrDefault(c =>
+                    c.Name.Equals(shortName, StringComparison.OrdinalIgnoreCase) ||
+                    (!string.IsNullOrEmpty(c.Clsid) && c.Clsid.Equals(clean, StringComparison.OrdinalIgnoreCase)));
+
+                if (ctrl != null)
+                {
+                    componentInfo = ctrl;
+                    return true;
+                }
+            }
+
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Resuelve el IID de la interfaz Source (eventos) y la colección de eventos conocidos de un control OCX.
+    /// </summary>
+    public static bool TryGetOcxEvents(string typeName, out string? eventsIid, out IReadOnlyList<OcxEventInfo>? events)
+    {
+        eventsIid = null;
+        events = null;
+
+        if (TryGetOcxControlInfo(typeName, out var comp) && comp != null)
+        {
+            eventsIid = comp.EventsInterfaceIid;
+            events = comp.Events;
+            return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>
     /// Intenta localizar la TypeLib de un control OCX en el Registro de Windows (HKCR\ProgID\CLSID -> InprocServer32)
     /// y registrarla automáticamente en el catálogo si aún no estaba cargada.
     /// </summary>
@@ -759,6 +834,68 @@ public static class VbControlMemberCatalog
             _dynamicControlMembers.Clear();
             _registeredOcxLibraries.Clear();
             _attemptedRegistryLookups.Clear();
+            _registeredUserControlTypes.Clear();
+        }
+    }
+
+    /// <summary>
+    /// Registra un UserControl (.ctl) no compilado en el catálogo para que el diseñador e IntelliSense lo reconozcan como resuelto.
+    /// </summary>
+    public static void RegisterUserControl(string typeOrName, string? projectName = null, IReadOnlyList<UserControlExposedProperty>? exposedProperties = null)
+    {
+        if (string.IsNullOrWhiteSpace(typeOrName)) return;
+
+        string clean = NormalizeTypeName(typeOrName);
+        int dot = clean.LastIndexOf('.');
+        string shortName = dot >= 0 && dot < clean.Length - 1 ? clean[(dot + 1)..] : clean;
+
+        lock (_syncLock)
+        {
+            var members = CreateBaseControlMembers();
+            if (exposedProperties != null)
+            {
+                foreach (var prop in exposedProperties)
+                {
+                    if (string.IsNullOrWhiteSpace(prop.Name)) continue;
+                    if (!members.Any(m => m.Name.Equals(prop.Name, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        members.Add(Prop(prop.Name, string.IsNullOrWhiteSpace(prop.TypeName) ? "Variant" : prop.TypeName, prop.Description ?? $"Propiedad expuesta del UserControl '{shortName}'."));
+                    }
+                }
+            }
+
+            _registeredUserControlTypes.Add(shortName);
+            _registeredUserControlTypes.Add(clean);
+            _dynamicControlMembers[shortName] = members;
+            _dynamicControlMembers[clean] = members;
+
+            if (!string.IsNullOrWhiteSpace(projectName))
+            {
+                string qualified = $"{projectName.Trim()}.{shortName}";
+                _registeredUserControlTypes.Add(qualified);
+                _dynamicControlMembers[qualified] = members;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Elimina del catálogo los UserControls no compilados registrados previamente.
+    /// </summary>
+    public static void UnregisterUserControls()
+    {
+        lock (_syncLock)
+        {
+            foreach (var key in _registeredUserControlTypes)
+            {
+                _dynamicControlMembers.Remove(key);
+            }
+            _registeredUserControlTypes.Clear();
+        }
+    }
+
+    private static void UnusedPlaceholderAfterClear()
+        {
+            {
         }
     }
 
@@ -768,6 +905,17 @@ public static class VbControlMemberCatalog
     public static bool IsControlRegistered(string typeName)
     {
         string norm = NormalizeTypeName(typeName);
+        if (string.IsNullOrWhiteSpace(norm)) return false;
+        if (ControlToolboxRegistry.Find(typeName) != null || ControlToolboxRegistry.Find(norm) != null)
+        {
+            return true;
+        }
+        int dotCheck = norm.LastIndexOf('.');
+        if (dotCheck >= 0 && dotCheck < norm.Length - 1)
+        {
+            string shortCheck = norm[(dotCheck + 1)..];
+            if (ControlToolboxRegistry.Find(shortCheck) != null) return true;
+        }
         if (_controlMembers.ContainsKey(norm))
         {
             return true;

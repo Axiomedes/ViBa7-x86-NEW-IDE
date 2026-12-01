@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -178,6 +178,158 @@ public class BookmarkManager
         }
 
         return null;
+    }
+
+    /// <summary>
+    /// Desplaza o elimina los marcadores tras una modificación en el documento de código fuente.
+    /// Mantiene los marcadores sincronizados con el movimiento de líneas (inserciones o eliminaciones).
+    /// </summary>
+    public void ApplyTextChange(string filePath, int startLine, int startCol, int endLine, int endCol, int linesInserted, int linesRemoved, bool isBeforeOrAtFirstChar)
+    {
+        if (string.IsNullOrWhiteSpace(filePath)) return;
+        if (linesInserted == 0 && linesRemoved == 0) return;
+
+        string key = Normalize(filePath);
+        bool changed = false;
+
+        lock (_lock)
+        {
+            if (!_bookmarks.TryGetValue(key, out var currentSet) || currentSet.Count == 0)
+                return;
+
+            var newSet = new SortedSet<int>();
+            int netDelta = linesInserted - linesRemoved;
+
+            foreach (int line in currentSet)
+            {
+                // Caso 1: Línea anterior al cambio -> no se modifica
+                if (line < startLine)
+                {
+                    newSet.Add(line);
+                }
+                // Caso 2: El cambio inicia en esta misma línea
+                else if (line == startLine)
+                {
+                    if (linesRemoved > 0)
+                    {
+                        if (startCol == 1)
+                        {
+                            changed = true;
+                        }
+                        else
+                        {
+                            newSet.Add(line);
+                        }
+                    }
+                    else if (linesInserted > 0)
+                    {
+                        if (isBeforeOrAtFirstChar)
+                        {
+                            newSet.Add(line + linesInserted);
+                            changed = true;
+                        }
+                        else
+                        {
+                            newSet.Add(line);
+                        }
+                    }
+                    else
+                    {
+                        newSet.Add(line);
+                    }
+                }
+                // Caso 3: La línea estaba dentro del rango de líneas eliminadas
+                else if (line > startLine && line < endLine)
+                {
+                    changed = true;
+                }
+                // Caso 4: La línea es el final del rango eliminado
+                else if (line == endLine && endLine > startLine)
+                {
+                    int targetLine = startLine + linesInserted;
+                    if (targetLine > 0)
+                    {
+                        newSet.Add(targetLine);
+                    }
+                    changed = true;
+                }
+                // Caso 5: La línea estaba estrictamente después del rango afectado
+                else if (line > endLine)
+                {
+                    int newLine = line + netDelta;
+                    if (newLine > 0)
+                    {
+                        newSet.Add(newLine);
+                    }
+                    changed = true;
+                }
+            }
+
+            if (changed || newSet.Count != currentSet.Count || !newSet.SetEquals(currentSet))
+            {
+                if (newSet.Count == 0)
+                {
+                    _bookmarks.Remove(key);
+                }
+                else
+                {
+                    _bookmarks[key] = newSet;
+                }
+                changed = true;
+            }
+        }
+
+        if (changed)
+        {
+            BookmarksChanged?.Invoke();
+        }
+    }
+
+    /// <summary>
+    /// Desplaza directamente las líneas de los marcadores a partir de una línea base.
+    /// </summary>
+    public void ShiftLines(string filePath, int fromLine, int delta, bool inclusive = false)
+    {
+        if (string.IsNullOrWhiteSpace(filePath) || delta == 0) return;
+        string key = Normalize(filePath);
+        bool changed = false;
+
+        lock (_lock)
+        {
+            if (!_bookmarks.TryGetValue(key, out var currentSet) || currentSet.Count == 0)
+                return;
+
+            var newSet = new SortedSet<int>();
+            foreach (int line in currentSet)
+            {
+                if (line < fromLine || (!inclusive && line == fromLine))
+                {
+                    newSet.Add(line);
+                }
+                else
+                {
+                    int newLine = line + delta;
+                    if (newLine > 0)
+                    {
+                        newSet.Add(newLine);
+                    }
+                    changed = true;
+                }
+            }
+
+            if (changed)
+            {
+                if (newSet.Count == 0)
+                    _bookmarks.Remove(key);
+                else
+                    _bookmarks[key] = newSet;
+            }
+        }
+
+        if (changed)
+        {
+            BookmarksChanged?.Invoke();
+        }
     }
 
     public void ClearAllBookmarks()

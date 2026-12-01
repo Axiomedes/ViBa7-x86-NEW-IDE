@@ -54,6 +54,20 @@ public class BookmarkMargin : AbstractMargin
         ExecutionPointerChanged?.Invoke();
     }
 
+    public static void ShiftExecutionPointer(string filePath, int fromLine, int delta)
+    {
+        if (delta == 0 || string.IsNullOrEmpty(_activeExecutionFilePath)) return;
+
+        bool isMatch = string.Equals(filePath, _activeExecutionFilePath, StringComparison.OrdinalIgnoreCase) ||
+                       string.Equals(Path.GetFileName(filePath), Path.GetFileName(_activeExecutionFilePath), StringComparison.OrdinalIgnoreCase);
+
+        if (isMatch && _activeExecutionLineNumber > fromLine)
+        {
+            _activeExecutionLineNumber = Math.Max(1, _activeExecutionLineNumber + delta);
+            ExecutionPointerChanged?.Invoke();
+        }
+    }
+
     public static string? ActiveExecutionFilePath => _activeExecutionFilePath;
     public static int ActiveExecutionLineNumber => _activeExecutionLineNumber;
 

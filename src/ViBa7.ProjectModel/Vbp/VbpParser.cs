@@ -141,6 +141,15 @@ public static class VbpParser
         foreach (var item in project.Items)
         {
             item.ContainingProject = project;
+            if (item.Type == ProjectItemType.UserControl)
+            {
+                IntelliSense.VbControlMemberCatalog.RegisterUserControl(item.Name, project.Name);
+                string fileStem = Path.GetFileNameWithoutExtension(item.RelativePath);
+                if (!string.IsNullOrWhiteSpace(fileStem) && !string.Equals(fileStem, item.Name, StringComparison.OrdinalIgnoreCase))
+                {
+                    IntelliSense.VbControlMemberCatalog.RegisterUserControl(fileStem, project.Name);
+                }
+            }
         }
 
         return project;
@@ -148,18 +157,64 @@ public static class VbpParser
 
     private static void ParseFormItem(VB6Project project, string rawLine, int lineNumber, string value, string projectDir, ProjectItemType type = ProjectItemType.Form)
     {
-        string relativePath = value.Trim().Trim('"');
+        string explicitName = string.Empty;
+        string relativePath = value.Trim();
+        int semiIndex = relativePath.IndexOf(';');
+        if (semiIndex >= 0)
+        {
+            explicitName = relativePath[..semiIndex].Trim().Trim('"');
+            relativePath = relativePath[(semiIndex + 1)..].Trim();
+        }
+        relativePath = relativePath.Trim('"');
         string absPath = ResolvePath(projectDir, relativePath);
+        bool exists = File.Exists(absPath);
+        string itemName = !string.IsNullOrEmpty(explicitName)
+            ? explicitName
+            : Path.GetFileNameWithoutExtension(relativePath);
+
+        if (type == ProjectItemType.UserControl && exists && string.IsNullOrEmpty(explicitName))
+        {
+            try
+            {
+                foreach (var line in File.ReadLines(absPath, Encoding.GetEncoding(1252)))
+                {
+                    string t = line.Trim();
+                    if (t.StartsWith("Begin VB.UserControl ", StringComparison.OrdinalIgnoreCase))
+                    {
+                        string ucInternal = t["Begin VB.UserControl ".Length..].Trim().Split(' ')[0].Trim();
+                        if (!string.IsNullOrWhiteSpace(ucInternal))
+                        {
+                            itemName = ucInternal;
+                            break;
+                        }
+                    }
+                    else if (t.StartsWith("Attribute VB_Name", StringComparison.OrdinalIgnoreCase))
+                    {
+                        int eq = t.IndexOf('=');
+                        if (eq > 0)
+                        {
+                            string vbName = t[(eq + 1)..].Trim().Trim('"');
+                            if (!string.IsNullOrWhiteSpace(vbName))
+                            {
+                                itemName = vbName;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            catch { }
+        }
 
         project.Items.Add(new ProjectItem
         {
             LineNumber = lineNumber,
             RawLine = rawLine,
             Type = type,
-            Name = Path.GetFileNameWithoutExtension(relativePath),
+            Name = itemName,
             RelativePath = relativePath,
             AbsolutePath = absPath,
-            FileExists = File.Exists(absPath)
+            FileExists = exists
         });
     }
 

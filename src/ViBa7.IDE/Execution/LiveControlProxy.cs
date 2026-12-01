@@ -88,18 +88,25 @@ public class LiveControlProxy : ILiveControl
     private readonly FormDesignerControl _designerControl;
     private readonly FrameworkElement _visual;
     private readonly DispatcherTimer? _timer;
+    private readonly VbUserControlInstance? _userControlInstance;
     private readonly Dictionary<string, VbValue> _dynamicProperties = new(StringComparer.OrdinalIgnoreCase);
 
     public string Name => _designerControl.Name;
     public string TypeName => _designerControl.TypeName;
     public FrameworkElement Visual => _visual;
     public FormDesignerControl DesignerControl => _designerControl;
+    public VbUserControlInstance? UserControlInstance => _userControlInstance;
 
-    public LiveControlProxy(FormDesignerControl designerControl, FrameworkElement visual, DispatcherTimer? timer = null)
+    public LiveControlProxy(
+        FormDesignerControl designerControl,
+        FrameworkElement visual,
+        DispatcherTimer? timer = null,
+        VbUserControlInstance? userControlInstance = null)
     {
         _designerControl = designerControl ?? throw new ArgumentNullException(nameof(designerControl));
         _visual = visual ?? throw new ArgumentNullException(nameof(visual));
         _timer = timer;
+        _userControlInstance = userControlInstance;
     }
 
     private DynamicActiveXControl? TryGetActiveXControl()
@@ -179,6 +186,10 @@ public class LiveControlProxy : ILiveControl
                         : VbValue.FromString(_designerControl.GetCustomPropertyString("ToolTipText") ?? string.Empty);
 
                 case "HWND":
+                    if (_userControlInstance != null)
+                    {
+                        return _userControlInstance.Surface.GetProperty("hWnd");
+                    }
                     if (axCtrl != null)
                     {
                         IntPtr hwnd = axCtrl.GetControlWindowHandle();
@@ -187,6 +198,10 @@ public class LiveControlProxy : ILiveControl
                     return VbValue.FromLong(0);
 
                 case "OBJECT":
+                    if (_userControlInstance != null)
+                    {
+                        return VbValue.FromObject(_userControlInstance);
+                    }
                     if (axCtrl?.GetActiveXObject() is object rawOcx)
                     {
                         return VbValue.FromObject(new LiveComDispatchProxy(rawOcx, $"{_designerControl.Name}.Object", _visual.Dispatcher));
@@ -196,6 +211,11 @@ public class LiveControlProxy : ILiveControl
                 case "TEXT":
                 case "CAPTION":
                 case "VALUE":
+                    if (_userControlInstance != null)
+                    {
+                        var ucProp = _userControlInstance.GetProperty(propertyName);
+                        if (!ucProp.IsEmpty) return ucProp;
+                    }
                     if (axCtrl != null)
                     {
                         var liveProp = axCtrl.GetPropertyValue(propertyName);
@@ -227,6 +247,12 @@ public class LiveControlProxy : ILiveControl
                     return VbValue.FromLong(-1);
 
                 default:
+                    if (_userControlInstance != null)
+                    {
+                        var ucVal = _userControlInstance.GetProperty(propertyName);
+                        if (!ucVal.IsEmpty) return ucVal;
+                    }
+
                     if (axCtrl != null)
                     {
                         var ocxVal = axCtrl.GetPropertyValue(propertyName);
@@ -258,6 +284,11 @@ public class LiveControlProxy : ILiveControl
             {
                 case "TEXT":
                 case "CAPTION":
+                    if (_userControlInstance != null)
+                    {
+                        _userControlInstance.SetProperty(propertyName, value);
+                        break;
+                    }
                     if (axCtrl != null)
                     {
                         axCtrl.SetPropertyValue(propertyName, UnwrapVbValueForCom(value));
@@ -266,6 +297,11 @@ public class LiveControlProxy : ILiveControl
                     break;
 
                 case "VALUE":
+                    if (_userControlInstance != null)
+                    {
+                        _userControlInstance.SetProperty(propertyName, value);
+                        break;
+                    }
                     if (axCtrl != null)
                     {
                         axCtrl.SetPropertyValue(propertyName, UnwrapVbValueForCom(value));
@@ -277,6 +313,7 @@ public class LiveControlProxy : ILiveControl
                     bool en = value.AsBoolean();
                     _visual.IsEnabled = en;
                     _designerControl.Enabled = en;
+                    _userControlInstance?.SetProperty("Enabled", value);
                     if (axCtrl != null)
                     {
                         axCtrl.Extender.Enabled = en;
@@ -320,6 +357,7 @@ public class LiveControlProxy : ILiveControl
                     bool vis = value.AsBoolean();
                     _visual.Visibility = vis ? Visibility.Visible : Visibility.Hidden;
                     _designerControl.Visible = vis;
+                    _userControlInstance?.SetProperty("Visible", value);
                     if (axCtrl != null)
                     {
                         axCtrl.Extender.Visible = vis;
@@ -329,28 +367,37 @@ public class LiveControlProxy : ILiveControl
                 case "LEFT":
                     Canvas.SetLeft(_visual, value.AsDouble() / FormDesignModel.TwipsPerPixel);
                     _designerControl.Left = (int)Math.Round(value.AsDouble());
+                    _userControlInstance?.SetProperty("Left", value);
                     if (axCtrl != null) axCtrl.Extender.Left = (float)value.AsDouble();
                     break;
 
                 case "TOP":
                     Canvas.SetTop(_visual, value.AsDouble() / FormDesignModel.TwipsPerPixel);
                     _designerControl.Top = (int)Math.Round(value.AsDouble());
+                    _userControlInstance?.SetProperty("Top", value);
                     if (axCtrl != null) axCtrl.Extender.Top = (float)value.AsDouble();
                     break;
 
                 case "WIDTH":
                     _visual.Width = Math.Max(1, value.AsDouble() / FormDesignModel.TwipsPerPixel);
                     _designerControl.Width = (int)Math.Round(value.AsDouble());
+                    _userControlInstance?.SetProperty("Width", value);
                     if (axCtrl != null) axCtrl.Extender.Width = (float)value.AsDouble();
                     break;
 
                 case "HEIGHT":
                     _visual.Height = Math.Max(1, value.AsDouble() / FormDesignModel.TwipsPerPixel);
                     _designerControl.Height = (int)Math.Round(value.AsDouble());
+                    _userControlInstance?.SetProperty("Height", value);
                     if (axCtrl != null) axCtrl.Extender.Height = (float)value.AsDouble();
                     break;
 
                 case "BACKCOLOR":
+                    if (_userControlInstance != null)
+                    {
+                        _userControlInstance.SetProperty("BackColor", value);
+                        break;
+                    }
                     if (axCtrl != null)
                     {
                         axCtrl.SetPropertyValue("BackColor", (uint)value.AsLong());
@@ -359,6 +406,11 @@ public class LiveControlProxy : ILiveControl
                     break;
 
                 case "FORECOLOR":
+                    if (_userControlInstance != null)
+                    {
+                        _userControlInstance.SetProperty("ForeColor", value);
+                        break;
+                    }
                     if (axCtrl != null)
                     {
                         axCtrl.SetPropertyValue("ForeColor", (uint)value.AsLong());
@@ -370,11 +422,17 @@ public class LiveControlProxy : ILiveControl
                     int idx = (int)value.AsLong();
                     if (_visual is ListBox lb) lb.SelectedIndex = idx;
                     else if (_visual is ComboBox cb) cb.SelectedIndex = idx;
+                    else if (_userControlInstance != null) _userControlInstance.SetProperty("ListIndex", value);
                     else if (axCtrl != null) axCtrl.SetPropertyValue("ListIndex", idx);
                     break;
 
                 default:
                     _dynamicProperties[propertyName] = value;
+                    if (_userControlInstance != null)
+                    {
+                        _userControlInstance.SetProperty(propertyName, value);
+                        break;
+                    }
                     if (axCtrl != null)
                     {
                         axCtrl.SetPropertyValue(propertyName, UnwrapVbValueForCom(value));
@@ -476,6 +534,11 @@ public class LiveControlProxy : ILiveControl
                     return VbValue.Empty;
 
                 case "REFRESH":
+                    if (_userControlInstance != null)
+                    {
+                        _userControlInstance.InvokeMethod("Refresh", args);
+                        return VbValue.Empty;
+                    }
                     if (axCtrl != null)
                     {
                         axCtrl.InvokeMethod("Refresh");
@@ -484,6 +547,11 @@ public class LiveControlProxy : ILiveControl
                     return VbValue.Empty;
 
                 default:
+                    if (_userControlInstance != null)
+                    {
+                        return _userControlInstance.InvokeMethod(methodName, args);
+                    }
+
                     if (axCtrl != null)
                     {
                         object? res = axCtrl.InvokeMethod(methodName, UnwrapVbValuesForCom(args));

@@ -693,6 +693,53 @@ public interface IOleControl
     int FreezeEvents([MarshalAs(UnmanagedType.Bool)] bool bFreeze);
 }
 
+[StructLayout(LayoutKind.Sequential)]
+public struct QACONTAINER
+{
+    public uint cbSize;
+    public IntPtr pClientSite;
+    public IntPtr pAdviseSink;
+    public IntPtr pPropertyNotifySink;
+    public IntPtr pUnkEventSink;
+    public uint dwAmbientFlags;
+    public uint colorFore;
+    public uint colorBack;
+    public IntPtr pFont;
+    public IntPtr pUndoMgr;
+    public uint dwAppearance;
+    public int lcid;
+    public IntPtr hpal;
+    public IntPtr pBindHost;
+    public IntPtr pOleControlSite;
+    public IntPtr pServiceProvider;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct QACONTROL
+{
+    public uint cbSize;
+    public uint dwMiscStatus;
+    public uint dwViewStatus;
+    public uint dwEventCookie;
+    public uint dwPropNotifyCookie;
+    public uint dwPointerActivationPolicy;
+}
+
+[ComImport]
+[Guid("CF51ED10-62FE-11CF-BF86-00A0C9034836")]
+[InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface IQuickActivate
+{
+    [PreserveSig]
+    int QuickActivate(ref QACONTAINER pQaContainer, ref QACONTROL pQaControl);
+
+    [PreserveSig]
+    int SetContentExtent(ref SIZEL pSizel);
+
+    [PreserveSig]
+    int GetContentExtent(out SIZEL pSizel);
+}
+
 [ComImport]
 [Guid("9BFBBC02-EFF1-101A-84ED-00AA00341D07")]
 [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -744,7 +791,7 @@ public interface IConnectionPointContainer
 public interface IEnumConnectionPoints
 {
     [PreserveSig]
-    int Next(uint cConnections, [MarshalAs(UnmanagedType.LPArray, ArraySubType = UnmanagedType.Interface)] IConnectionPoint[] rgpcn, out uint pcFetched);
+    int Next(uint cConnections, [Out, MarshalAs(UnmanagedType.LPArray, ArraySubType = UnmanagedType.Interface)] IConnectionPoint[] rgpcn, out uint pcFetched);
 
     [PreserveSig]
     int Skip(uint cConnections);
@@ -768,10 +815,10 @@ public interface IProvideClassInfo
 [ComImport]
 [Guid("A6BC9AC0-DBAA-11CE-9DE3-00AA004BB851")]
 [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-public interface IProvideClassInfo2 : IProvideClassInfo
+public interface IProvideClassInfo2
 {
     [PreserveSig]
-    new int GetClassInfo(out IntPtr ppTI);
+    int GetClassInfo(out IntPtr ppTI);
 
     [PreserveSig]
     int GetGUID(int dwGuidKind, out Guid pGUID);
@@ -1441,6 +1488,10 @@ public static class Ole32Interop
         IntPtr lParam);
 
     [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool EnableWindow(IntPtr hWnd, [MarshalAs(UnmanagedType.Bool)] bool bEnable);
+
+    [DllImport("user32.dll")]
     public static extern IntPtr SetCursor(IntPtr hCursor);
 
     [DllImport("user32.dll")]
@@ -1494,6 +1545,10 @@ public static class Ole32Interop
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool IsWindow(IntPtr hWnd);
 
     public const int SW_SHOW = 5;
     public const int IDC_ARROW = 32512;

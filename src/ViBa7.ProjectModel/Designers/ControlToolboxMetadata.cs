@@ -237,9 +237,16 @@ public static class ControlToolboxRegistry
 
     public static ToolboxItemInfo? Find(string typeName)
     {
+        if (string.IsNullOrWhiteSpace(typeName)) return null;
+        string trimmed = typeName.Trim();
+        int dot = trimmed.LastIndexOf('.');
+        string shortName = dot >= 0 && dot < trimmed.Length - 1 ? trimmed[(dot + 1)..] : trimmed;
+
         return _tools.FirstOrDefault(t =>
-            string.Equals(t.TypeName, typeName, StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(t.DisplayName, typeName, StringComparison.OrdinalIgnoreCase)
+            string.Equals(t.TypeName, trimmed, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(t.DisplayName, trimmed, StringComparison.OrdinalIgnoreCase) ||
+            (dot >= 0 && !t.TypeName.StartsWith("VB.", StringComparison.OrdinalIgnoreCase) &&
+             string.Equals(t.DisplayName, shortName, StringComparison.OrdinalIgnoreCase))
         );
     }
 
@@ -364,6 +371,11 @@ public static class ControlToolboxRegistry
             );
 
             RegisterCustomTool(toolInfo);
+            IntelliSense.VbControlMemberCatalog.RegisterUserControl(fullTypeName, projName, ucModel?.ExposedProperties);
+            if (ucModel != null && !string.IsNullOrWhiteSpace(ucModel.Name) && !string.Equals(ucModel.Name, ucName, StringComparison.OrdinalIgnoreCase))
+            {
+                IntelliSense.VbControlMemberCatalog.RegisterUserControl($"{projName}.{ucModel.Name}", projName, ucModel.ExposedProperties);
+            }
         }
     }
 
@@ -388,6 +400,7 @@ public static class ControlToolboxRegistry
     public static void UnregisterUserControlTools()
     {
         UnregisterCustomTools(t => t.Glyph == "🎛️" || t.ToolTip.StartsWith("Control de Usuario:", StringComparison.OrdinalIgnoreCase));
+        IntelliSense.VbControlMemberCatalog.UnregisterUserControls();
     }
 
     /// <summary>

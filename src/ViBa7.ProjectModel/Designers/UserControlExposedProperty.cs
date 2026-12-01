@@ -117,32 +117,68 @@ public static class UserControlPropertyExtractor
             }
         }
 
-        // 2. Extraer llamadas ReadProperty y WriteProperty para valores por defecto y nombres persistidos
+        // 2. Extraer constantes a nivel de módulo/procedimiento (ej. Const m_def_Caption = "Boton1")
+        var constants = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var constMatches = Regex.Matches(ctlSourceCode, @"(?:^|\r?\n)\s*(?:(?:Public|Private)\s+)?Const\s+([\w_]+)(?:\s+As\s+[\w_\.]+)?\s*=\s*([^\r\n']+)", RegexOptions.IgnoreCase);
+        foreach (Match cm in constMatches)
+        {
+            string cName = cm.Groups[1].Value.Trim();
+            string cVal = cm.Groups[2].Value.Trim();
+            if (cVal.StartsWith('"') && cVal.EndsWith('"') && cVal.Length >= 2)
+            {
+                cVal = cVal[1..^1];
+            }
+            constants[cName] = cVal;
+        }
+
+        string ResolveDefaultOrConst(string rawDef)
+        {
+            string val = rawDef.Trim();
+            if (val.StartsWith('"') && val.EndsWith('"') && val.Length >= 2)
+            {
+                return val[1..^1];
+            }
+            if (constants.TryGetValue(val, out var resolvedConst))
+            {
+                return resolvedConst;
+            }
+            return val;
+        }
+
+        // 2b. Extraer llamadas ReadProperty y WriteProperty para valores por defecto y nombres persistidos
         var defaults = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (Match readMatch in ReadPropertyRegex.Matches(ctlSourceCode))
         {
             string propName = readMatch.Groups[1].Value.Trim();
-            string defVal = readMatch.Groups[2].Value.Trim();
+            string defVal = ResolveDefaultOrConst(readMatch.Groups[2].Value);
             if (!defaults.ContainsKey(propName))
             {
-                if (defVal.StartsWith('"') && defVal.EndsWith('"') && defVal.Length >= 2)
-                {
-                    defVal = defVal[1..^1];
-                }
                 defaults[propName] = defVal;
             }
         }
         foreach (Match writeMatch in WritePropertyRegex.Matches(ctlSourceCode))
         {
             string propName = writeMatch.Groups[1].Value.Trim();
-            string defVal = writeMatch.Groups[2].Value.Trim();
+            string defVal = ResolveDefaultOrConst(writeMatch.Groups[2].Value);
             if (!defaults.ContainsKey(propName))
             {
-                if (defVal.StartsWith('"') && defVal.EndsWith('"') && defVal.Length >= 2)
-                {
-                    defVal = defVal[1..^1];
-                }
                 defaults[propName] = defVal;
+            }
+        }
+
+        // 2c. Extraer inicializaciones directas en UserControl_InitProperties (ej. m_Caption = "Hola" o Caption = "Hola")
+        var initPropMatch = Regex.Match(ctlSourceCode, @"(?:Private\s+|Public\s+)?Sub\s+UserControl_InitProperties\s*\([^)]*\)([\s\S]*?)End\s+Sub", RegexOptions.IgnoreCase);
+        if (initPropMatch.Success)
+        {
+            string initBody = initPropMatch.Groups[1].Value;
+            foreach (Match assignMatch in Regex.Matches(initBody, @"^\s*(?:m_|)?([\w_]+)\s*=\s*([^\r\n']+)", RegexOptions.Multiline | RegexOptions.IgnoreCase))
+            {
+                string pName = assignMatch.Groups[1].Value.Trim();
+                string pVal = ResolveDefaultOrConst(assignMatch.Groups[2].Value);
+                if (!string.IsNullOrEmpty(pName) && !pVal.StartsWith("Ambient.", StringComparison.OrdinalIgnoreCase) && !defaults.ContainsKey(pName))
+                {
+                    defaults[pName] = pVal;
+                }
             }
         }
 

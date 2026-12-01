@@ -28,6 +28,7 @@ namespace ViBa7.Tests;
 /// - Despacho de eventos COM con parámetros ByRef y matrices de controles (Index As Integer)
 /// - Fidelidad de transformaciones métricas HIMETRIC &lt;-&gt; Twips
 /// </summary>
+[Collection("StaComTests")]
 public class Phase6ActiveXAcceptanceAndStabilityTests
 {
     private static void RunInStaThread(Action action)

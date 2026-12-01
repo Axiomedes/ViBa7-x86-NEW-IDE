@@ -55,6 +55,9 @@ public partial class MainWindow : Window
         // Suscribirse al stream de log en tiempo real
         AppLogger.LogMessageReceived += OnLogMessageReceived;
 
+        // Mantener sincronizados los breakpoints activos con el host de ejecución interactiva
+        BreakpointManager.Instance.BreakpointsChanged += OnGlobalBreakpointsChanged;
+
         Title = $"{AppVersion.AppTitle} v{AppVersion.VersionString} - Entorno de Desarrollo ViBa7 (Compatibilidad con VB6)";
         UpdateDocumentsVisibility();
     }
@@ -251,9 +254,54 @@ public partial class MainWindow : Window
     private void InitializeDesignerPanels()
     {
         // Resolver de modelos visuales para UserControls del proyecto actual o grupo (.vbg)
-        ControlVisualRenderer.UserControlModelResolver = (typeName) => _currentProjectGroup?.GetUserControlDesignModel(typeName) ?? _currentProject?.GetUserControlDesignModel(typeName);
-        FormDesignerControl.IsUserControlContainerResolver = (typeName) => (_currentProjectGroup?.GetUserControlDesignModel(typeName) ?? _currentProject?.GetUserControlDesignModel(typeName))?.ControlContainer ?? false;
-        DesignerPropertyFactory.UserControlPropertiesResolver = (typeName) => (_currentProjectGroup?.GetUserControlDesignModel(typeName) ?? _currentProject?.GetUserControlDesignModel(typeName))?.ExposedProperties;
+        FormDesignModel? ResolveUcModel(string typeName)
+        {
+            if (string.IsNullOrWhiteSpace(typeName)) return null;
+            string shortName = typeName;
+            int dotIdx = typeName.LastIndexOf('.');
+            if (dotIdx >= 0 && dotIdx < typeName.Length - 1)
+                shortName = typeName[(dotIdx + 1)..];
+
+            // 1. Buscar primero en pestañas .ctl abiertas (para reflejar cambios en vivo de código/diseño)
+            foreach (var item in DocumentsTabControl.Items)
+            {
+                if (item is EditorTabItem tab && tab.DesignModel != null && tab.DesignModel.IsUserControl)
+                {
+                    if (string.Equals(tab.DesignModel.Name, shortName, StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(tab.TitleWithoutExtension, shortName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        tab.DesignModel.SourceCode = tab.Editor.Text ?? tab.Document.Text ?? string.Empty;
+                        return tab.DesignModel;
+                    }
+                }
+            }
+
+            // 2. Buscar en el grupo de proyectos (.vbg) o proyecto actual (.vbp)
+            var model = _currentProjectGroup?.GetUserControlDesignModel(typeName)
+                        ?? _currentProject?.GetUserControlDesignModel(typeName);
+            if (model != null) return model;
+
+            // 3. Buscar archivos .ctl en el directorio del documento activo o proyecto
+            string? activeFile = ActiveTab?.Document.FilePath;
+            if (!string.IsNullOrWhiteSpace(activeFile))
+            {
+                string? activeDir = Path.GetDirectoryName(activeFile);
+                if (!string.IsNullOrWhiteSpace(activeDir))
+                {
+                    model = FormDesignParser.TryResolveUserControlFromDirectory(typeName, activeDir);
+                    if (model != null) return model;
+                }
+            }
+
+            return null;
+        }
+
+        ControlVisualRenderer.UserControlModelResolver = ResolveUcModel;
+        FormDesignerControl.IsUserControlContainerResolver = (typeName) => ResolveUcModel(typeName)?.ControlContainer ?? false;
+        DesignerPropertyFactory.UserControlPropertiesResolver = (typeName) => ResolveUcModel(typeName)?.ExposedProperties;
+        FormDesignParser.ControlResolutionChecker = (typeName) => ResolveUcModel(typeName) != null;
+
+
 
         // Enlazar eventos de Toolbox global al diseÃ±ador activo
         MainToolboxPanel.ToolSelected += typeName =>
@@ -4047,33 +4095,124 @@ public partial class MainWindow : Window
 
     private System.Windows.Threading.DispatcherFrame? _activeDebugFrame;
 
+    private string? ResolveSourceFilePath(string? fileOrContainer)
+    {
+        if (string.IsNullOrWhiteSpace(fileOrContainer)) return null;
+
+        if (File.Exists(fileOrContainer))
+        {
+            return fileOrContainer;
+        }
+
+        string cleanName = Path.GetFileNameWithoutExtension(fileOrContainer);
+
+        // 1. Buscar en pestañas abiertas
+        foreach (var item in DocumentsTabControl.Items)
+        {
+            if (item is EditorTabItem tab && !string.IsNullOrEmpty(tab.Document.FilePath))
+            {
+                if (string.Equals(tab.DesignModel?.Name, cleanName, StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(Path.GetFileNameWithoutExtension(tab.Document.FilePath), cleanName, StringComparison.OrdinalIgnoreCase))
+                {
+                    return tab.Document.FilePath;
+                }
+            }
+        }
+
+        // 2. Buscar en proyecto actual o grupo
+        var primary = _currentProjectGroup?.PrimaryProject ?? _currentProject;
+        if (primary != null)
+        {
+            var form = primary.Forms.FirstOrDefault(f => f.Name.Equals(cleanName, StringComparison.OrdinalIgnoreCase) || Path.GetFileNameWithoutExtension(f.RelativePath).Equals(cleanName, StringComparison.OrdinalIgnoreCase));
+            if (form != null && !string.IsNullOrEmpty(form.AbsolutePath) && File.Exists(form.AbsolutePath)) return form.AbsolutePath;
+
+            var mod = primary.Modules.FirstOrDefault(m => m.Name.Equals(cleanName, StringComparison.OrdinalIgnoreCase) || Path.GetFileNameWithoutExtension(m.RelativePath).Equals(cleanName, StringComparison.OrdinalIgnoreCase));
+            if (mod != null && !string.IsNullOrEmpty(mod.AbsolutePath) && File.Exists(mod.AbsolutePath)) return mod.AbsolutePath;
+
+            var cls = primary.Classes.FirstOrDefault(c => c.Name.Equals(cleanName, StringComparison.OrdinalIgnoreCase) || Path.GetFileNameWithoutExtension(c.RelativePath).Equals(cleanName, StringComparison.OrdinalIgnoreCase));
+            if (cls != null && !string.IsNullOrEmpty(cls.AbsolutePath) && File.Exists(cls.AbsolutePath)) return cls.AbsolutePath;
+
+            var uc = primary.UserControls.FirstOrDefault(u => u.Name.Equals(cleanName, StringComparison.OrdinalIgnoreCase) || Path.GetFileNameWithoutExtension(u.RelativePath).Equals(cleanName, StringComparison.OrdinalIgnoreCase));
+            if (uc != null && !string.IsNullOrEmpty(uc.AbsolutePath) && File.Exists(uc.AbsolutePath)) return uc.AbsolutePath;
+        }
+
+        // 3. Buscar en proyectos secundarios
+        if (_currentProjectGroup != null)
+        {
+            foreach (var sec in _currentProjectGroup.SecondaryProjects)
+            {
+                var f = sec.Forms.FirstOrDefault(x => x.Name.Equals(cleanName, StringComparison.OrdinalIgnoreCase) || Path.GetFileNameWithoutExtension(x.RelativePath).Equals(cleanName, StringComparison.OrdinalIgnoreCase));
+                if (f != null && !string.IsNullOrEmpty(f.AbsolutePath) && File.Exists(f.AbsolutePath)) return f.AbsolutePath;
+
+                var m = sec.Modules.FirstOrDefault(x => x.Name.Equals(cleanName, StringComparison.OrdinalIgnoreCase) || Path.GetFileNameWithoutExtension(x.RelativePath).Equals(cleanName, StringComparison.OrdinalIgnoreCase));
+                if (m != null && !string.IsNullOrEmpty(m.AbsolutePath) && File.Exists(m.AbsolutePath)) return m.AbsolutePath;
+
+                var c = sec.Classes.FirstOrDefault(x => x.Name.Equals(cleanName, StringComparison.OrdinalIgnoreCase) || Path.GetFileNameWithoutExtension(x.RelativePath).Equals(cleanName, StringComparison.OrdinalIgnoreCase));
+                if (c != null && !string.IsNullOrEmpty(c.AbsolutePath) && File.Exists(c.AbsolutePath)) return c.AbsolutePath;
+
+                var u = sec.UserControls.FirstOrDefault(x => x.Name.Equals(cleanName, StringComparison.OrdinalIgnoreCase) || Path.GetFileNameWithoutExtension(x.RelativePath).Equals(cleanName, StringComparison.OrdinalIgnoreCase));
+                if (u != null && !string.IsNullOrEmpty(u.AbsolutePath) && File.Exists(u.AbsolutePath)) return u.AbsolutePath;
+            }
+        }
+
+        return null;
+    }
+
     private bool HandleDebuggerPause()
     {
+        // 0. Pausar toda la ejecución y procesos paralelos (temporizadores y ventanas de formularios en vivo)
+        LiveFormWindow.PauseAllActiveForms();
+
         string? file = _liveExecutionHost?.Context.PausedFilePath;
         int line = _liveExecutionHost?.Context.PausedLineNumber ?? 0;
 
         Dispatcher.Invoke(() =>
         {
-            // 1. Mostrar puntero de ejecuci?n (Flecha amarilla en margen + l?nea amarilla)
-            BookmarkMargin.SetExecutionPointer(file, line);
+            string? resolvedPath = ResolveSourceFilePath(file);
 
-            // 2. Abrir o activar pesta?a correspondiente al archivo en pausa
-            if (!string.IsNullOrEmpty(file) && File.Exists(file))
+            // 1. Abrir o activar pestaña correspondiente al archivo en pausa y cambiar a vista de código
+            if (!string.IsNullOrEmpty(resolvedPath) && File.Exists(resolvedPath))
             {
-                OpenFile(file);
-                if (ActiveEditor != null && line > 0 && line <= ActiveEditor.Document.LineCount)
+                OpenFile(resolvedPath);
+
+                if (ActiveTab != null)
                 {
-                    ActiveEditor.ScrollToLine(line);
-                    ActiveEditor.TextArea.Caret.Line = line;
+                    ActiveTab.SwitchToCodeView();
                 }
+
+                if (ActiveEditor != null && line > 0)
+                {
+                    int targetLine = Math.Min(line, ActiveEditor.Document.LineCount);
+                    ActiveEditor.ScrollToLine(targetLine);
+                    ActiveEditor.TextArea.Caret.Line = targetLine;
+                    ActiveEditor.TextArea.Caret.Column = 1;
+                }
+
+                // 2. Mostrar puntero de ejecución (Flecha amarilla en margen + línea amarilla)
+                BookmarkMargin.SetExecutionPointer(resolvedPath, line);
+            }
+            else
+            {
+                BookmarkMargin.SetExecutionPointer(file, line);
             }
 
-            // 3. Actualizar paneles de inspecci?n (Variables Locales y Pila de Llamadas)
+            // 3. Pasar automáticamente el foco al IDE y al Editor de Código en la posición del breakpoint
+            Activate();
+            Topmost = true;
+            Topmost = false;
+            Focus();
+            if (ActiveEditor != null)
+            {
+                ActiveEditor.Focus();
+                Keyboard.Focus(ActiveEditor.TextArea);
+            }
+
+            // 4. Actualizar paneles de inspección (Variables Locales y Pila de Llamadas)
             RefreshLocalsWindow();
             RefreshCallStackWindow();
             ShowBottomTab("Locals");
 
-            // 4. Actualizar botones de depuraci?n
+            // 5. Actualizar botones de depuración
             MenuRunStart.IsEnabled = true;
             BtnToolbarRunStart.IsEnabled = true;
             MenuRunPause.IsEnabled = false;
@@ -4081,10 +4220,10 @@ public partial class MainWindow : Window
             MenuRunStop.IsEnabled = true;
             BtnToolbarRunStop.IsEnabled = true;
 
-            SetStatusMessage($"Depuraci?n en pausa: L?nea {line} ({Path.GetFileName(file)})");
+            SetStatusMessage($"Depuración en pausa: Línea {line} ({Path.GetFileName(resolvedPath ?? file)})");
         });
 
-        // 5. Entrar en bucle modal para bombear mensajes de la UI mientras est? en pausa
+        // 6. Entrar en bucle modal para bombear mensajes de la UI del IDE mientras está en pausa
         _activeDebugFrame = new System.Windows.Threading.DispatcherFrame();
         System.Windows.Threading.Dispatcher.PushFrame(_activeDebugFrame);
 
@@ -4095,7 +4234,8 @@ public partial class MainWindow : Window
     {
         if (_activeDebugFrame != null && _liveExecutionHost != null)
         {
-            // Reanudar ejecuci?n continua
+            // Reanudar ejecución continua y procesos paralelos
+            LiveFormWindow.ResumeAllActiveForms();
             _liveExecutionHost.Context.CurrentStepMode = StepMode.None;
             _liveExecutionHost.Context.State = ExecutionState.Running;
             BookmarkMargin.ClearExecutionPointer();
@@ -4142,6 +4282,7 @@ public partial class MainWindow : Window
     {
         if (_activeDebugFrame != null && _liveExecutionHost != null)
         {
+            LiveFormWindow.ResumeAllActiveForms();
             _liveExecutionHost.Context.CurrentStepMode = StepMode.StepInto;
             _liveExecutionHost.Context.State = ExecutionState.Running;
             BookmarkMargin.ClearExecutionPointer();
@@ -4166,6 +4307,7 @@ public partial class MainWindow : Window
     {
         if (_activeDebugFrame != null && _liveExecutionHost != null)
         {
+            LiveFormWindow.ResumeAllActiveForms();
             _liveExecutionHost.Context.CurrentStepMode = StepMode.StepOver;
             _liveExecutionHost.Context.StepOverFrameDepth = _liveExecutionHost.Context.CallStack.Count;
             _liveExecutionHost.Context.State = ExecutionState.Running;
@@ -4220,6 +4362,18 @@ public partial class MainWindow : Window
         _liveExecutionHost?.Context.Breakpoints.Clear();
         SetStatusMessage("Todos los puntos de interrupci?n eliminados.");
     }
+
+    private void OnGlobalBreakpointsChanged()
+    {
+        if (_liveExecutionHost != null)
+        {
+            _liveExecutionHost.Context.Breakpoints.Clear();
+            foreach (var bp in BreakpointManager.Instance.GetAllBreakpoints())
+            {
+                _liveExecutionHost.Context.Breakpoints.Add(bp);
+            }
+        }
+    }
     public void StartHotRun(StepMode initialStepMode = StepMode.None)
     {
         try
@@ -4229,6 +4383,7 @@ public partial class MainWindow : Window
             // 1. Determinar el formulario objetivo para ejecutar
             FormDesignModel? targetFormModel = null;
             string? targetFormCode = null;
+            string? targetFormPath = null;
 
             // OpciÃ³n A: La pestaÃ±a activa tiene un diseÃ±ador de formulario abierto Y es un Formulario (.frm)
             // (Si es un UserControl .ctl, no es ejecutable de forma independiente; debe ejecutarse el formulario de inicio del proyecto principal)
@@ -4245,6 +4400,7 @@ public partial class MainWindow : Window
                 {
                     targetFormModel = ActiveTab.DesignModel;
                     targetFormCode = ActiveTab.Document.Text;
+                    targetFormPath = ActiveTab.Document.FilePath;
                 }
             }
 
@@ -4269,6 +4425,7 @@ public partial class MainWindow : Window
                         }
                     }
                     targetFormCode = doc.Text;
+                    targetFormPath = formItem.AbsolutePath;
                 }
             }
 
@@ -4281,7 +4438,42 @@ public partial class MainWindow : Window
                     {
                         targetFormModel = tab.DesignModel;
                         targetFormCode = tab.Document.Text;
+                        targetFormPath = tab.Document.FilePath;
                         string? tabDir = Path.GetDirectoryName(tab.Document.FilePath);
+                        if (!string.IsNullOrEmpty(tabDir))
+                        {
+                            FormDesignParser.ResolveControlPictures(targetFormModel, tabDir);
+                        }
+                        break;
+                    }
+                }
+            }
+
+            // Opcion D: Si no hay formulario .frm pero la pestana activa o abierta es un UserControl (.ctl), ejecutarlo en su Contenedor de Pruebas (Test Container)
+            if (targetFormModel == null && ActiveTab?.DesignModel != null &&
+                (ActiveTab.DesignModel.IsUserControl || ActiveTab.Document.FilePath?.EndsWith(".ctl", StringComparison.OrdinalIgnoreCase) == true))
+            {
+                targetFormModel = ActiveTab.DesignModel;
+                targetFormCode = ActiveTab.Editor.Text ?? ActiveTab.Document.Text;
+                targetFormPath = ActiveTab.Document.FilePath;
+                string? tabDir = Path.GetDirectoryName(targetFormPath);
+                if (!string.IsNullOrEmpty(tabDir))
+                {
+                    FormDesignParser.ResolveControlPictures(targetFormModel, tabDir);
+                }
+            }
+
+            if (targetFormModel == null)
+            {
+                foreach (var item in DocumentsTabControl.Items)
+                {
+                    if (item is EditorTabItem tab && tab.DesignModel != null &&
+                        (tab.DesignModel.IsUserControl || tab.Document.FilePath?.EndsWith(".ctl", StringComparison.OrdinalIgnoreCase) == true))
+                    {
+                        targetFormModel = tab.DesignModel;
+                        targetFormCode = tab.Editor.Text ?? tab.Document.Text;
+                        targetFormPath = tab.Document.FilePath;
+                        string? tabDir = Path.GetDirectoryName(targetFormPath);
                         if (!string.IsNullOrEmpty(tabDir))
                         {
                             FormDesignParser.ResolveControlPictures(targetFormModel, tabDir);
@@ -4337,7 +4529,7 @@ public partial class MainWindow : Window
                         if (!string.IsNullOrEmpty(mod.AbsolutePath) && File.Exists(mod.AbsolutePath))
                         {
                             string modCode = File.ReadAllText(mod.AbsolutePath);
-                            _liveExecutionHost.LoadSourceCode(modCode, mod.Name);
+                            _liveExecutionHost.LoadSourceCode(modCode, mod.Name, mod.AbsolutePath);
                         }
                     }
 
@@ -4347,7 +4539,7 @@ public partial class MainWindow : Window
                         if (!string.IsNullOrEmpty(cls.AbsolutePath) && File.Exists(cls.AbsolutePath))
                         {
                             var doc = SafeFileStorage.LoadDocument(cls.AbsolutePath);
-                            _liveExecutionHost.LoadSourceCode(doc.Text, cls.Name);
+                            _liveExecutionHost.LoadSourceCode(doc.Text, cls.Name, cls.AbsolutePath);
                         }
                     }
 
@@ -4357,7 +4549,7 @@ public partial class MainWindow : Window
                         if (!string.IsNullOrEmpty(uc.AbsolutePath) && File.Exists(uc.AbsolutePath))
                         {
                             var doc = SafeFileStorage.LoadDocument(uc.AbsolutePath);
-                            _liveExecutionHost.LoadSourceCode(doc.Text, uc.Name);
+                            _liveExecutionHost.LoadSourceCode(doc.Text, uc.Name, uc.AbsolutePath);
                         }
                     }
                 }
@@ -4371,7 +4563,7 @@ public partial class MainWindow : Window
                     if (!string.IsNullOrEmpty(mod.AbsolutePath) && File.Exists(mod.AbsolutePath))
                     {
                         string modCode = File.ReadAllText(mod.AbsolutePath);
-                        _liveExecutionHost.LoadSourceCode(modCode, mod.Name);
+                        _liveExecutionHost.LoadSourceCode(modCode, mod.Name, mod.AbsolutePath);
                     }
                 }
 
@@ -4380,7 +4572,7 @@ public partial class MainWindow : Window
                     if (!string.IsNullOrEmpty(cls.AbsolutePath) && File.Exists(cls.AbsolutePath))
                     {
                         var doc = SafeFileStorage.LoadDocument(cls.AbsolutePath);
-                        _liveExecutionHost.LoadSourceCode(doc.Text, cls.Name);
+                        _liveExecutionHost.LoadSourceCode(doc.Text, cls.Name, cls.AbsolutePath);
                     }
                 }
 
@@ -4389,15 +4581,15 @@ public partial class MainWindow : Window
                     if (!string.IsNullOrEmpty(uc.AbsolutePath) && File.Exists(uc.AbsolutePath))
                     {
                         var doc = SafeFileStorage.LoadDocument(uc.AbsolutePath);
-                        _liveExecutionHost.LoadSourceCode(doc.Text, uc.Name);
+                        _liveExecutionHost.LoadSourceCode(doc.Text, uc.Name, uc.AbsolutePath);
                     }
                 }
             }
 
-            // 4. Cargar el cÃ³digo del formulario en el host
+            // 4. Cargar el código del formulario en el host con su ruta de archivo real
             if (!string.IsNullOrEmpty(targetFormCode))
             {
-                _liveExecutionHost.LoadSourceCode(targetFormCode, targetFormModel.Name);
+                _liveExecutionHost.LoadSourceCode(targetFormCode, targetFormModel.Name, targetFormPath);
             }
 
             // 5. Configurar manejador de MsgBox y DoEvents del host para integrarlo con WPF
@@ -4491,6 +4683,7 @@ public partial class MainWindow : Window
 
     public void StopHotRun()
     {
+        LiveFormWindow.ResumeAllActiveForms();
         if (_liveFormWindow != null)
         {
             var win = _liveFormWindow;
@@ -4503,6 +4696,7 @@ public partial class MainWindow : Window
 
     private void OnLiveExecutionStopped()
     {
+        LiveFormWindow.ResumeAllActiveForms();
         BookmarkMargin.ClearExecutionPointer();
         if (_activeDebugFrame != null)
         {

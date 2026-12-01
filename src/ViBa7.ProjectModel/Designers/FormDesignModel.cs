@@ -60,6 +60,14 @@ public class FormDesignModel
     /// Propiedades públicas expuestas por el código del UserControl (.ctl).
     /// </summary>
     public List<UserControlExposedProperty> ExposedProperties { get; set; } = new();
+    public string SourceCode { get; set; } = string.Empty;
+    public string? SourceFilePath { get; set; }
+    public int? BackStyle { get; set; }
+    public string? FillColorHex { get; set; }
+    public int? FillStyle { get; set; }
+    public int? DrawWidth { get; set; }
+    public bool AutoRedraw { get; set; }
+    public string? MaskColorHex { get; set; }
 
     // Declaraciones de bibliotecas ActiveX/OCX en la cabecera del archivo (ej. Object = "{GUID}#2.0#0"; "MSCOMCTL.OCX")
     public List<string> ObjectDeclarations { get; set; } = new();

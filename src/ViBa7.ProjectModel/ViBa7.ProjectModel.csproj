@@ -6,6 +6,7 @@
     <PlatformTarget>x86</PlatformTarget>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <RootNamespace>ViBa7.ProjectModel</RootNamespace>
     <AssemblyName>ViBa7.ProjectModel</AssemblyName>
     <Product>ViBa7 Project Model (Compatibilidad con VB6)</Product>

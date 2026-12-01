@@ -25,6 +25,110 @@ public static class FrxResourceFile
 {
     public const uint OlePictureSignature = 0x0000746C; // "lt\0\0" en little-endian
 
+    // GUID canónico de MSVBVM60.DLL para propiedades SafeArray binarias en PropertyBag (.frx / .ctx):
+    // {B1E87400-01F9-11D0-B3DE-00A0C90F2731} -> bytes: 00 74 E8 B1 F9 01 D0 11 B3 DE 00 A0 C9 0F 27 31
+    private static readonly byte[] VbSafeArrayPropertyGuid =
+    [
+        0x00, 0x74, 0xE8, 0xB1, 0xF9, 0x01, 0xD0, 0x11,
+        0xB3, 0xDE, 0x00, 0xA0, 0xC9, 0x0F, 0x27, 0x31
+    ];
+
+    /// <summary>
+    /// Detecta y desenvuelve un bloque SafeArray persistido por VB6 en .frx/.ctx (ej. `Caption1` UTF-16LE `Byte()` en axLabelPlus
+    /// o `PF_Colors` en UserControls GDI+), devolviendo la carga útil limpia sin los 28 bytes de cabecera GUID+SAFEARRAYBOUND.
+    /// </summary>
+    public static bool TryUnwrapVbSafeArrayBlock(
+        byte[]? rawPayload,
+        out byte[] unwrappedPayload,
+        out ushort elementVarType,
+        out int lowerBound)
+    {
+        unwrappedPayload = [];
+        elementVarType = 0;
+        lowerBound = 0;
+
+        if (rawPayload == null || rawPayload.Length < 28)
+            return false;
+
+        for (int i = 0; i < 16; i++)
+        {
+            if (rawPayload[i] != VbSafeArrayPropertyGuid[i])
+                return false;
+        }
+
+        elementVarType = BitConverter.ToUInt16(rawPayload, 16);
+        ushort cDims = BitConverter.ToUInt16(rawPayload, 18);
+        if (cDims == 0 || cDims > 8)
+            return false;
+
+        int headerOffset = 20;
+        long totalElements = 1;
+        for (int d = 0; d < cDims; d++)
+        {
+            if (headerOffset + 8 > rawPayload.Length)
+                return false;
+            uint cElements = BitConverter.ToUInt32(rawPayload, headerOffset);
+            int lBound = BitConverter.ToInt32(rawPayload, headerOffset + 4);
+            if (d == 0) lowerBound = lBound;
+            totalElements *= cElements;
+            headerOffset += 8;
+        }
+
+        int elemByteSize = elementVarType switch
+        {
+            0x0011 or 0x0010 => 1, // VT_UI1 / VT_I1 (Byte)
+            0x0002 or 0x0012 or 0x000B => 2, // VT_I2 / VT_UI2 / VT_BOOL
+            0x0003 or 0x0013 or 0x0004 => 4, // VT_I4 / VT_UI4 / VT_R4
+            0x0005 or 0x0006 or 0x0007 => 8, // VT_R8 / VT_CY / VT_DATE
+            _ => 1
+        };
+
+        int availableDataBytes = rawPayload.Length - headerOffset;
+        if (availableDataBytes < 0)
+            return false;
+
+        int byteCount = totalElements <= 0
+            ? 0
+            : (int)Math.Min(availableDataBytes, totalElements * elemByteSize);
+
+        unwrappedPayload = new byte[byteCount];
+        if (byteCount > 0)
+        {
+            Buffer.BlockCopy(rawPayload, headerOffset, unwrappedPayload, 0, byteCount);
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// Intenta decodificar un arreglo `Byte()` UTF-16LE (usado por controles Unicode como AxLabelPlus para `Caption1`/`Caption2`)
+    /// a texto legible de .NET cuando contiene caracteres imprimibles válidos.
+    /// </summary>
+    public static bool TryDecodeUtf16ByteArrayProperty(byte[]? bytes, out string decodedText)
+    {
+        decodedText = string.Empty;
+        if (bytes == null || bytes.Length < 2 || (bytes.Length % 2) != 0)
+            return false;
+
+        string candidate = System.Text.Encoding.Unicode.GetString(bytes).TrimEnd('\0');
+        if (string.IsNullOrEmpty(candidate))
+            return true;
+
+        int printable = 0;
+        foreach (char ch in candidate)
+        {
+            if (ch == '\r' || ch == '\n' || ch == '\t' || !char.IsControl(ch))
+                printable++;
+        }
+
+        if (printable == candidate.Length)
+        {
+            decodedText = candidate;
+            return true;
+        }
+
+        return false;
+    }
+
     private static readonly Regex FrxRefRegex = new(
         @"^""?(?:(?<file>[^""]+?):)?(?<offset>[0-9A-Fa-f]{1,8})""?$",
         RegexOptions.Compiled | RegexOptions.IgnoreCase);

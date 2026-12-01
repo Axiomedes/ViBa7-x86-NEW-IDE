@@ -37,6 +37,198 @@ public static class FormDesignParser
     /// </summary>
     public static Func<string, bool>? ControlResolutionChecker { get; set; }
 
+    private static readonly Dictionary<string, FormDesignModel> _directoryUserControlCache = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly HashSet<string> _resolvingUserControlPaths = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly object _ucCacheLock = new();
+
+    public static void InvalidateUserControlCache()
+    {
+        lock (_ucCacheLock)
+        {
+            _directoryUserControlCache.Clear();
+        }
+    }
+
+    public static string? ParseVb6Color(string? rawColor) =>
+        ViBa7.ProjectModel.Execution.VbUserControlSurfaceProxy.ParseVb6ColorString(rawColor);
+
+    public static FormDesignModel? GetCachedUserControlModel(string typeOrName)
+    {
+        if (string.IsNullOrWhiteSpace(typeOrName)) return null;
+        string clean = typeOrName.Trim();
+        int dot = clean.LastIndexOf('.');
+        string shortName = dot >= 0 && dot < clean.Length - 1 ? clean[(dot + 1)..] : clean;
+
+        lock (_ucCacheLock)
+        {
+            if (_directoryUserControlCache.TryGetValue(clean, out var m1)) return m1;
+            if (_directoryUserControlCache.TryGetValue(shortName, out var m2)) return m2;
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Intenta localizar y cargar un UserControl (.ctl) no compilado en el directorio indicado (o directorio padre).
+    /// </summary>
+    public static FormDesignModel? TryResolveUserControlFromDirectory(string typeOrName, string? basePath)
+    {
+        if (string.IsNullOrWhiteSpace(typeOrName)) return null;
+
+        string clean = typeOrName.Trim();
+        if (clean.StartsWith("VB.", StringComparison.OrdinalIgnoreCase)) return null;
+
+        int dot = clean.LastIndexOf('.');
+        string shortName = dot >= 0 && dot < clean.Length - 1 ? clean[(dot + 1)..] : clean;
+
+        lock (_ucCacheLock)
+        {
+            if (!string.IsNullOrWhiteSpace(basePath) && _directoryUserControlCache.TryGetValue($"{basePath}|{shortName}", out var cachedDirModel))
+            {
+                return cachedDirModel;
+            }
+            if ( string.IsNullOrWhiteSpace(basePath) && _directoryUserControlCache.TryGetValue(shortName, out var cachedModel))
+            {
+                return cachedModel;
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(basePath) || !Directory.Exists(basePath))
+        {
+            return GetCachedUserControlModel(typeOrName);
+        }
+
+        string? matchedCtlPath = FindCtlFileInDirectory(shortName, basePath);
+        if (string.IsNullOrEmpty(matchedCtlPath))
+        {
+            try
+            {
+                var parentDir = Directory.GetParent(basePath)?.FullName;
+                if (!string.IsNullOrEmpty(parentDir) && Directory.Exists(parentDir))
+                {
+                    matchedCtlPath = FindCtlFileInDirectory(shortName, parentDir);
+                }
+            }
+            catch { }
+        }
+
+        if (string.IsNullOrEmpty(matchedCtlPath) || !File.Exists(matchedCtlPath))
+        {
+            return null;
+        }
+
+        string fullCtlPath = Path.GetFullPath(matchedCtlPath);
+        lock (_ucCacheLock)
+        {
+            if (_directoryUserControlCache.TryGetValue(fullCtlPath, out var existing))
+            {
+                _directoryUserControlCache[$"{basePath}|{shortName}"] = existing;
+                _directoryUserControlCache[shortName] = existing;
+                _directoryUserControlCache[clean] = existing;
+                return existing;
+            }
+
+            if (!_resolvingUserControlPaths.Add(fullCtlPath))
+            {
+                return null;
+            }
+        }
+
+        try
+        {
+            var doc = Documents.SafeFileStorage.LoadDocument(fullCtlPath);
+            if (!string.IsNullOrWhiteSpace(doc.Header))
+            {
+                var ucModel = Parse(doc.Header);
+                ucModel.SourceFilePath = fullCtlPath;
+                ucModel.SourceCode = !string.IsNullOrWhiteSpace(doc.Code) ? doc.Code : doc.Text;
+
+                string? ctlDir = Path.GetDirectoryName(fullCtlPath);
+                if (!string.IsNullOrEmpty(ctlDir))
+                {
+                    ResolveControlPictures(ucModel, ctlDir);
+                }
+
+                if (!string.IsNullOrWhiteSpace(ucModel.SourceCode))
+                {
+                    ucModel.ExposedProperties = UserControlPropertyExtractor.ExtractProperties(ucModel.SourceCode);
+                }
+
+                IntelliSense.VbControlMemberCatalog.RegisterUserControl(ucModel.Name, null, ucModel.ExposedProperties);
+                IntelliSense.VbControlMemberCatalog.RegisterUserControl(clean, null, ucModel.ExposedProperties);
+
+                lock (_ucCacheLock)
+                {
+                    _directoryUserControlCache[fullCtlPath] = ucModel;
+                    _directoryUserControlCache[$"{basePath}|{shortName}"] = ucModel;
+                    _directoryUserControlCache[shortName] = ucModel;
+                    _directoryUserControlCache[ucModel.Name] = ucModel;
+                    _directoryUserControlCache[clean] = ucModel;
+                }
+
+                return ucModel;
+            }
+        }
+        catch { }
+        finally
+        {
+            lock (_ucCacheLock)
+            {
+                _resolvingUserControlPaths.Remove(fullCtlPath);
+            }
+        }
+
+        return null;
+    }
+
+    private static string? FindCtlFileInDirectory(string shortName, string dirPath)
+    {
+        try
+        {
+            string directCandidate = Path.Combine(dirPath, $"{shortName}.ctl");
+            if (File.Exists(directCandidate)) return directCandidate;
+
+            foreach (var file in Directory.GetFiles(dirPath, "*.ctl"))
+            {
+                if (string.Equals(Path.GetFileNameWithoutExtension(file), shortName, StringComparison.OrdinalIgnoreCase))
+                {
+                    return file;
+                }
+
+                try
+                {
+                    foreach (var line in File.ReadLines(file))
+                    {
+                        string t = line.Trim();
+                        if (t.StartsWith("Begin VB.UserControl ", StringComparison.OrdinalIgnoreCase))
+                        {
+                            string internalName = t["Begin VB.UserControl ".Length..].Trim().Split(' ')[0].Trim();
+                            if (string.Equals(internalName, shortName, StringComparison.OrdinalIgnoreCase))
+                            {
+                                return file;
+                            }
+                            break;
+                        }
+                        if (t.StartsWith("Attribute VB_Name", StringComparison.OrdinalIgnoreCase))
+                        {
+                            int eq = t.IndexOf('=');
+                            if (eq > 0)
+                            {
+                                string vbName = t[(eq + 1)..].Trim().Trim('"');
+                                if (string.Equals(vbName, shortName, StringComparison.OrdinalIgnoreCase))
+                                {
+                                    return file;
+                                }
+                            }
+                        }
+                    }
+                }
+                catch { }
+            }
+        }
+        catch { }
+        return null;
+    }
+
     /// <summary>
     /// Parsea un fragmento de controles (por ejemplo pegados desde el portapapeles) y retorna la lista de controles.
     /// </summary>
@@ -248,11 +440,16 @@ public static class FormDesignParser
                 {
                     if (ControlResolutionChecker != null)
                     {
-                        isResolved = ControlResolutionChecker(typeName);
+                        isResolved = ControlResolutionChecker(typeName) ||
+                                     ControlToolboxRegistry.Find(typeName) != null ||
+                                     GetCachedUserControlModel(typeName) != null ||
+                                     IntelliSense.VbControlMemberCatalog.IsControlRegistered(typeName);
                     }
                     else
                     {
-                        isResolved = IntelliSense.VbControlMemberCatalog.IsControlRegistered(typeName);
+                        isResolved = ControlToolboxRegistry.Find(typeName) != null ||
+                                     GetCachedUserControlModel(typeName) != null ||
+                                     IntelliSense.VbControlMemberCatalog.IsControlRegistered(typeName);
                     }
                 }
 
@@ -287,6 +484,23 @@ public static class FormDesignParser
                 if (controlStack.Count > 0)
                 {
                     var endedCtrl = controlStack.Pop();
+                    if (endedCtrl.TypeName.Equals("VB.Line", StringComparison.OrdinalIgnoreCase) ||
+                        endedCtrl.TypeName.Equals("Line", StringComparison.OrdinalIgnoreCase))
+                    {
+                        int? x1 = endedCtrl.GetCustomPropertyInt("X1");
+                        int? y1 = endedCtrl.GetCustomPropertyInt("Y1");
+                        int? x2 = endedCtrl.GetCustomPropertyInt("X2");
+                        int? y2 = endedCtrl.GetCustomPropertyInt("Y2");
+                        if (x1.HasValue && y1.HasValue && x2.HasValue && y2.HasValue)
+                        {
+                            endedCtrl.Left = Math.Min(x1.Value, x2.Value);
+                            endedCtrl.Top = Math.Min(y1.Value, y2.Value);
+                            endedCtrl.Width = Math.Max(15, Math.Abs(x2.Value - x1.Value));
+                            endedCtrl.Height = Math.Max(15, Math.Abs(y2.Value - y1.Value));
+                            endedCtrl.HasExplicitWidth = true;
+                            endedCtrl.HasExplicitHeight = true;
+                        }
+                    }
                     endedCtrl.RawControlLines.Add(line);
                 }
                 else if (insideRootForm)
@@ -417,6 +631,26 @@ public static class FormDesignParser
                 break;
             case "FORECOLOR":
                 model.ForeColorHex = rawVal.Trim();
+                break;
+            case "BACKSTYLE":
+                if (int.TryParse(cleanVal, out int bst)) model.BackStyle = bst;
+                break;
+            case "FILLCOLOR":
+                model.FillColorHex = rawVal.Trim();
+                break;
+            case "FILLSTYLE":
+                if (int.TryParse(cleanVal, out int fst)) model.FillStyle = fst;
+                break;
+            case "DRAWWIDTH":
+                if (int.TryParse(cleanVal, out int dw)) model.DrawWidth = dw;
+                break;
+            case "MASKCOLOR":
+                model.MaskColorHex = rawVal.Trim();
+                break;
+            case "AUTOREDRAW":
+                model.AutoRedraw = cleanVal.Equals("-1", StringComparison.OrdinalIgnoreCase) ||
+                                   cleanVal.Equals("1", StringComparison.OrdinalIgnoreCase) ||
+                                   cleanVal.Equals("True", StringComparison.OrdinalIgnoreCase);
                 break;
             case "PICTURE":
                 model.Picture = cleanVal;
@@ -827,6 +1061,19 @@ public static class FormDesignParser
 
         foreach (var ctrl in model.GetAllControls())
         {
+            if (!ctrl.IsIntrinsic)
+            {
+                var resolvedUc = TryResolveUserControlFromDirectory(ctrl.TypeName, basePath);
+                if (resolvedUc != null ||
+                    ControlResolutionChecker?.Invoke(ctrl.TypeName) == true ||
+                    ControlToolboxRegistry.Find(ctrl.TypeName) != null ||
+                    IntelliSense.VbControlMemberCatalog.IsControlRegistered(ctrl.TypeName))
+                {
+                    ctrl.IsUnresolved = false;
+                    ctrl.UnresolvedErrorMessage = null;
+                }
+            }
+
             if (ctrl.PictureData == null && !string.IsNullOrEmpty(ctrl.Picture))
             {
                 ctrl.PictureData = ResolveBinaryResource(ctrl.Picture, basePath, model.IsUserControl, model.Name);
@@ -865,13 +1112,16 @@ public static class FormDesignParser
                     var rawBlock = ResolveRawBinaryBlock(prop.Value, basePath, model.IsUserControl, model.Name, model.OriginalFrxBytes);
                     if (rawBlock != null)
                     {
-                        ctrl.BinaryProperties[prop.Name] = rawBlock;
+                        bool isSafeArrayProp = Resources.FrxResourceFile.TryUnwrapVbSafeArrayBlock(rawBlock, out byte[] unwrappedArray, out ushort elemVt, out _);
+                        ctrl.BinaryProperties[prop.Name] = isSafeArrayProp ? unwrappedArray : rawBlock;
+                        if (isSafeArrayProp && elemVt == 0x0011 && (propUpper.StartsWith("CAPTION", StringComparison.Ordinal) || propUpper.StartsWith("TEXT", StringComparison.Ordinal) || propUpper.Contains("TITLE", StringComparison.Ordinal)) && Resources.FrxResourceFile.TryDecodeUtf16ByteArrayProperty(unwrappedArray, out string utf16Text)) { prop.Value = utf16Text; if (propUpper == "CAPTION" && string.IsNullOrEmpty(ctrl.Caption)) ctrl.Caption = utf16Text; }
+                        bool isNamedNonStateProp = isSafeArrayProp || propUpper.EndsWith("PICTURE", StringComparison.Ordinal) || propUpper.EndsWith("ICON", StringComparison.Ordinal) || propUpper.EndsWith("IMAGE", StringComparison.Ordinal) || propUpper.StartsWith("CAPTION", StringComparison.Ordinal) || propUpper.StartsWith("TEXT", StringComparison.Ordinal) || propUpper.Contains("COLOR", StringComparison.Ordinal) || propUpper.Contains("FONT", StringComparison.Ordinal);
 
                         bool isStateProp = prop.Name.StartsWith("Object.", StringComparison.OrdinalIgnoreCase) ||
                                            prop.Name.Equals("Custom", StringComparison.OrdinalIgnoreCase) ||
                                            prop.Name.Equals("BinaryData", StringComparison.OrdinalIgnoreCase) ||
-                                           (!ctrl.IsIntrinsic && ctrl.ActiveXStateBlob == null &&
-                                            !propUpper.EndsWith("PICTURE") && !propUpper.EndsWith("ICON"));
+                                           true &&
+                                           (!ctrl.IsIntrinsic && ctrl.ActiveXStateBlob == null && !isNamedNonStateProp);
 
                         if (isStateProp && ctrl.ActiveXStateBlob == null)
                         {

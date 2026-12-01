@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
@@ -92,6 +92,18 @@ public static class VbExpressionEvaluator
                 continue;
             }
 
+            // Identificador escapado entre corchetes: [Windows XP], [3D Hover]
+            if (c == '[')
+            {
+                int end = expr.IndexOf(']', i + 1);
+                if (end > i)
+                {
+                    tokens.Add(new Token(TokenType.Identifier, expr[(i + 1)..end].Trim(), i));
+                    i = end + 1;
+                    continue;
+                }
+            }
+
             // Literal de fecha: #01/01/2026#
             if (c == '#')
             {
@@ -153,7 +165,7 @@ public static class VbExpressionEvaluator
                 continue;
             }
 
-            // Números decimales
+            // Números decimales (incluyendo sufijos de tipo de VB6: %, &, !, #, @)
             if (char.IsDigit(c) || (c == '.' && i + 1 < expr.Length && char.IsDigit(expr[i + 1])))
             {
                 int start = i;
@@ -163,11 +175,26 @@ public static class VbExpressionEvaluator
                     if (expr[i] == '.') hasDot = true;
                     i++;
                 }
-                tokens.Add(new Token(TokenType.Number, expr[start..i], start));
+                if (i < expr.Length && (expr[i] == 'E' || expr[i] == 'e'))
+                {
+                    int expCheck = i + 1;
+                    if (expCheck < expr.Length && (expr[expCheck] == '+' || expr[expCheck] == '-')) expCheck++;
+                    if (expCheck < expr.Length && char.IsDigit(expr[expCheck]))
+                    {
+                        i = expCheck;
+                        while (i < expr.Length && char.IsDigit(expr[i])) i++;
+                    }
+                }
+                string rawNum = expr[start..i];
+                if (i < expr.Length && expr[i] is '%' or '&' or '!' or '#' or '@')
+                {
+                    i++; // consumir sufijo de tipo para que '96#' no inicie un literal Date
+                }
+                tokens.Add(new Token(TokenType.Number, rawNum, start));
                 continue;
             }
 
-            // Identificadores y palabras clave (And, Or, Not, Mod, Xor, Eqv, Imp, etc.)
+            // Identificadores y palabras clave (And, Or, Not, Mod, Xor, Eqv, Imp, Is, etc.)
             if (char.IsLetter(c) || c == '_')
             {
                 int start = i;
@@ -176,9 +203,10 @@ public static class VbExpressionEvaluator
                     i++;
                 }
                 string word = expr[start..i];
+                if (i < expr.Length && expr[i] is '$' or '%' or '&' or '!' or '#' or '@') i++;
                 string upper = word.ToUpperInvariant();
 
-                if (upper is "AND" or "OR" or "NOT" or "XOR" or "EQV" or "IMP" or "MOD")
+                if (upper is "AND" or "OR" or "NOT" or "XOR" or "EQV" or "IMP" or "MOD" or "IS")
                 {
                     tokens.Add(new Token(TokenType.Operator, upper, start));
                 }
@@ -227,25 +255,38 @@ public static class VbExpressionEvaluator
     // 2. Lógico AND
     private static VbValue ParseLogicalAnd(List<Token> tokens, ref int index, VbExecutionContext ctx)
     {
-        var left = ParseRelational(tokens, ref index, ctx);
+        var left = ParseLogicalNot(tokens, ref index, ctx);
 
         while (index < tokens.Count && tokens[index].Type == TokenType.Operator && tokens[index].Value == "AND")
         {
             index++;
-            var right = ParseRelational(tokens, ref index, ctx);
+            var right = ParseLogicalNot(tokens, ref index, ctx);
             left = VbValue.VbAnd(left, right);
         }
 
         return left;
     }
 
-    // 3. Relacional (=, <>, <, >, <=, >=)
+    // 2b. Lógico NOT (en VB6 tiene menor precedencia que =, <>, <, >, Is y mayor que And)
+    private static VbValue ParseLogicalNot(List<Token> tokens, ref int index, VbExecutionContext ctx)
+    {
+        if (index < tokens.Count && tokens[index].Type == TokenType.Operator && tokens[index].Value == "NOT")
+        {
+            index++;
+            var inner = ParseLogicalNot(tokens, ref index, ctx);
+            return VbValue.VbNot(inner);
+        }
+
+        return ParseRelational(tokens, ref index, ctx);
+    }
+
+    // 3. Relacional (=, <>, <, >, <=, >=, Is)
     private static VbValue ParseRelational(List<Token> tokens, ref int index, VbExecutionContext ctx)
     {
         var left = ParseConcatenation(tokens, ref index, ctx);
 
         while (index < tokens.Count && tokens[index].Type == TokenType.Operator &&
-               tokens[index].Value is "=" or "<>" or "<" or ">" or "<=" or ">=")
+               tokens[index].Value is "=" or "<>" or "<" or ">" or "<=" or ">=" or "IS")
         {
             string op = tokens[index++].Value;
             var right = ParseConcatenation(tokens, ref index, ctx);
@@ -258,11 +299,21 @@ public static class VbExpressionEvaluator
                 ">" => VbValue.CompareGreaterThan(left, right),
                 "<=" => VbValue.CompareLessOrEqual(left, right),
                 ">=" => VbValue.CompareGreaterOrEqual(left, right),
+                "IS" => CompareObjectIdentity(left, right),
                 _ => left
             };
         }
 
         return left;
+    }
+
+    private static VbValue CompareObjectIdentity(VbValue a, VbValue b)
+    {
+        bool aNullObj = a.IsNothing || a.IsEmpty;
+        bool bNullObj = b.IsNothing || b.IsEmpty;
+        if (aNullObj && bNullObj) return VbValue.True;
+        if (aNullObj || bNullObj) return VbValue.False;
+        return VbValue.FromBoolean(ReferenceEquals(a.RawValue, b.RawValue));
     }
 
     // 4. Concatenación (&)
@@ -392,6 +443,12 @@ public static class VbExpressionEvaluator
 
         var token = tokens[index++];
 
+        if (token.Type == TokenType.Dot && ctx.WithStack.Count > 0)
+        {
+            index--;
+            return ParseMemberAccess(ctx.WithStack.Peek(), tokens, ref index, ctx);
+        }
+
         // Paréntesis: (expr)
         if (token.Type == TokenType.OpenParen)
         {
@@ -415,8 +472,24 @@ public static class VbExpressionEvaluator
             if (numStr.StartsWith("&H", StringComparison.OrdinalIgnoreCase))
             {
                 string hexPart = numStr[2..].TrimEnd('&');
-                int hexVal = int.Parse(hexPart, NumberStyles.HexNumber, CultureInfo.InvariantCulture);
-                return ParseMemberAccess(VbValue.FromLong(hexVal), tokens, ref index, ctx);
+                if (uint.TryParse(hexPart, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out uint uHex))
+                {
+                    return ParseMemberAccess(VbValue.FromLong(unchecked((int)uHex)), tokens, ref index, ctx);
+                }
+                return VbValue.FromLong(0);
+            }
+            if (numStr.StartsWith("&O", StringComparison.OrdinalIgnoreCase))
+            {
+                string octPart = numStr[2..].TrimEnd('&');
+                try
+                {
+                    int octVal = Convert.ToInt32(octPart, 8);
+                    return ParseMemberAccess(VbValue.FromLong(octVal), tokens, ref index, ctx);
+                }
+                catch
+                {
+                    return VbValue.FromLong(0);
+                }
             }
 
             if (double.TryParse(numStr, NumberStyles.Any, CultureInfo.InvariantCulture, out double dVal))
@@ -447,11 +520,37 @@ public static class VbExpressionEvaluator
             if (name.Equals("Empty", StringComparison.OrdinalIgnoreCase)) return VbValue.Empty;
             if (name.Equals("Nothing", StringComparison.OrdinalIgnoreCase)) return VbValue.Nothing;
 
-            // Invocación a función con argumentos: fn(...)
+            // Invocación a función o indexación de arreglo con argumentos: fn(...) / arr(...)
             if (index < tokens.Count && tokens[index].Type == TokenType.OpenParen)
             {
                 index++; // consumir '('
-                var args = ParseArguments(tokens, ref index, ctx);
+                var bindings = ParseBoundArguments(tokens, ref index, ctx);
+                var args = new List<VbValue>(bindings.Count);
+                for (int bIdx = 0; bIdx < bindings.Count; bIdx++)
+                {
+                    args.Add(bindings[bIdx].Value);
+                }
+
+                // Intrínsecas de punteros VB6: StrPtr, VarPtr, ObjPtr
+                if (name.Equals("StrPtr", StringComparison.OrdinalIgnoreCase))
+                {
+                    int ptr = args.Count > 0 && !args[0].IsEmpty && !args[0].IsNull
+                        ? ctx.PinStringBstr(args[0].AsString())
+                        : 0;
+                    return ParseMemberAccess(VbValue.FromLong(ptr), tokens, ref index, ctx);
+                }
+                if (name.Equals("VarPtr", StringComparison.OrdinalIgnoreCase))
+                {
+                    int ptr = bindings.Count > 0 ? ctx.PinVariableOrArray(bindings[0]) : 0;
+                    return ParseMemberAccess(VbValue.FromLong(ptr), tokens, ref index, ctx);
+                }
+                if (name.Equals("ObjPtr", StringComparison.OrdinalIgnoreCase))
+                {
+                    int ptr = args.Count > 0 && !args[0].IsNothing && !args[0].IsEmpty && args[0].RawValue != null
+                        ? System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(args[0].RawValue)
+                        : 0;
+                    return ParseMemberAccess(VbValue.FromLong(ptr), tokens, ref index, ctx);
+                }
 
                 // Función MsgBox con retorno numérico (vbOK, vbYes, vbNo, etc.)
                 if (name.Equals("MsgBox", StringComparison.OrdinalIgnoreCase) && args.Count > 0)
@@ -480,18 +579,45 @@ public static class VbExpressionEvaluator
                     return ParseMemberAccess(VbValue.FromLong(0), tokens, ref index, ctx);
                 }
 
-                // 1. Probar funciones intrínsecas del runtime
-                if (VbRuntimeFunctions.TryInvoke(name, args.ToArray(), out var fnResult))
+                // 0. Si es un VbArray local/módulo: arr(idx)
+                var objVal = ctx.GetVariable(name);
+                if (objVal.RawValue is VbArray vbArr && args.Count >= 1)
+                {
+                    var elem = vbArr.GetElement(args[0].AsLong());
+                    return ParseMemberAccess(elem, tokens, ref index, ctx);
+                }
+
+                // 1. Probar funciones intrínsecas del runtime (salvo si el módulo define su propia función homónima o Declare, ej. DrawText)
+                if (!ctx.NativeDeclares.HasDeclare(name) && VbRuntimeFunctions.TryInvoke(name, args.ToArray(), out var fnResult))
                 {
                     return ParseMemberAccess(fnResult, tokens, ref index, ctx);
                 }
 
-                // 2. Si es objeto/control con llamada a método directo
-                var objVal = ctx.GetVariable(name);
+                // 2. Si es objeto/control con llamada a método directo (ej. ControlArray: txt(0))
                 if (objVal.RawValue is ILiveControl ctrl)
                 {
                     var res = ctrl.InvokeMethod(string.Empty, args.ToArray());
                     return ParseMemberAccess(res, tokens, ref index, ctx);
+                }
+
+                // 3. Invocar Declare nativo o Función VB6 con soporte ByRef
+                if (ctx.BoundProcedureInvoker != null)
+                {
+                    var (handled, boundRes) = ctx.BoundProcedureInvoker(name, bindings);
+                    if (handled)
+                    {
+                        CommitArgumentBindings(bindings, ctx);
+                        return ParseMemberAccess(boundRes, tokens, ref index, ctx);
+                    }
+                }
+
+                if (ctx.ProcedureInvoker != null)
+                {
+                    var (handled, procRes) = ctx.ProcedureInvoker(name, args.ToArray());
+                    if (handled)
+                    {
+                        return ParseMemberAccess(procRes, tokens, ref index, ctx);
+                    }
                 }
             }
 
@@ -503,10 +629,254 @@ public static class VbExpressionEvaluator
 
             // Variable o referencia a control/formulario
             var val = ctx.GetVariable(name);
+            if (val.IsEmpty && ctx.ProcedureInvoker != null &&
+                !string.Equals(ctx.CurrentFrame?.ProcedureName, name, StringComparison.OrdinalIgnoreCase))
+            {
+                var (handled, procRes) = ctx.ProcedureInvoker(name, Array.Empty<VbValue>());
+                if (handled)
+                {
+                    val = procRes;
+                }
+            }
             return ParseMemberAccess(val, tokens, ref index, ctx);
         }
 
         return VbValue.Empty;
+    }
+
+    private static List<VbArgumentBinding> ParseBoundArguments(List<Token> tokens, ref int index, VbExecutionContext ctx)
+    {
+        var bindings = new List<VbArgumentBinding>();
+
+        if (index < tokens.Count && tokens[index].Type == TokenType.CloseParen)
+        {
+            index++; // consumir ')'
+            return bindings;
+        }
+
+        while (index < tokens.Count)
+        {
+            if (tokens[index].Type is TokenType.Comma or TokenType.CloseParen)
+            {
+                bindings.Add(new VbArgumentBinding { Value = VbValue.Empty });
+            }
+            else
+            {
+                bool forceByVal = false;
+                if (tokens[index].Type == TokenType.Identifier &&
+                    tokens[index].Value.Equals("ByVal", StringComparison.OrdinalIgnoreCase))
+                {
+                    forceByVal = true;
+                    index++;
+                }
+                else if (tokens[index].Type == TokenType.Identifier &&
+                         tokens[index].Value.Equals("ByRef", StringComparison.OrdinalIgnoreCase))
+                {
+                    index++;
+                }
+
+                int argStart = index;
+                var val = ParseLogicalOr(tokens, ref index, ctx);
+                int argEnd = index;
+
+                bindings.Add(BuildBindingFromTokenSlice(tokens, argStart, argEnd, val, forceByVal, ctx));
+            }
+
+            if (index < tokens.Count && tokens[index].Type == TokenType.Comma)
+            {
+                index++;
+                continue;
+            }
+
+            if (index < tokens.Count && tokens[index].Type == TokenType.CloseParen)
+            {
+                index++;
+                break;
+            }
+
+            break;
+        }
+
+        return bindings;
+    }
+
+    private static VbArgumentBinding BuildBindingFromTokenSlice(
+        List<Token> tokens,
+        int start,
+        int end,
+        VbValue evaluatedValue,
+        bool forceByVal,
+        VbExecutionContext ctx)
+    {
+        if (forceByVal)
+        {
+            return new VbArgumentBinding
+            {
+                Value = evaluatedValue,
+                ForceByVal = true
+            };
+        }
+
+        int len = end - start;
+
+        // Caso 1: Identificador simple `varName`
+        if (len == 1 && tokens[start].Type == TokenType.Identifier)
+        {
+            string ident = tokens[start].Value;
+            if (!IsReservedLiteralOrConstant(ident))
+            {
+                if (evaluatedValue.RawValue is VbArray wholeArr)
+                {
+                    return new VbArgumentBinding
+                    {
+                        Value = evaluatedValue,
+                        VariableName = ident,
+                        TargetArray = wholeArr,
+                        ArrayElementIndex = wholeArr.LBound
+                    };
+                }
+                return new VbArgumentBinding
+                {
+                    Value = evaluatedValue,
+                    VariableName = ident
+                };
+            }
+        }
+
+        // Caso 2: Elemento de arreglo `arr(idxExpr)` -> tokens: Identifier '(' ... ')'
+        if (len >= 4 &&
+            tokens[start].Type == TokenType.Identifier &&
+            tokens[start + 1].Type == TokenType.OpenParen &&
+            tokens[end - 1].Type == TokenType.CloseParen)
+        {
+            // Verificar que el '(' en start+1 cierra exactamente en end-1
+            int depth = 0;
+            bool singleGroup = true;
+            for (int k = start + 1; k < end; k++)
+            {
+                if (tokens[k].Type == TokenType.OpenParen) depth++;
+                else if (tokens[k].Type == TokenType.CloseParen)
+                {
+                    depth--;
+                    if (depth == 0 && k != end - 1)
+                    {
+                        singleGroup = false;
+                        break;
+                    }
+                }
+            }
+
+            if (singleGroup)
+            {
+                var maybeArr = ctx.GetVariable(tokens[start].Value);
+                if (maybeArr.RawValue is VbArray targetArr)
+                {
+                    int idxPos = start + 2;
+                    var idxVal = ParseLogicalOr(tokens, ref idxPos, ctx);
+                    return new VbArgumentBinding
+                    {
+                        Value = evaluatedValue,
+                        TargetArray = targetArr,
+                        ArrayElementIndex = idxVal.AsLong()
+                    };
+                }
+            }
+        }
+
+        // Caso 3: Propiedad de With `.Prop`
+        if (len == 2 &&
+            tokens[start].Type == TokenType.Dot &&
+            tokens[start + 1].Type == TokenType.Identifier &&
+            ctx.WithStack.Count > 0 &&
+            ctx.WithStack.Peek().RawValue is ILiveControl withCtrl)
+        {
+            return new VbArgumentBinding
+            {
+                Value = evaluatedValue,
+                TargetObject = withCtrl,
+                TargetPropertyName = tokens[start + 1].Value
+            };
+        }
+
+        // Caso 4: Propiedad de objeto `obj.Prop`
+        if (len == 3 &&
+            tokens[start].Type == TokenType.Identifier &&
+            tokens[start + 1].Type == TokenType.Dot &&
+            tokens[start + 2].Type == TokenType.Identifier &&
+            ctx.GetVariable(tokens[start].Value).RawValue is ILiveControl objCtrl)
+        {
+            return new VbArgumentBinding
+            {
+                Value = evaluatedValue,
+                TargetObject = objCtrl,
+                TargetPropertyName = tokens[start + 2].Value
+            };
+        }
+
+        return new VbArgumentBinding { Value = evaluatedValue };
+    }
+
+    public static VbArgumentBinding EvaluateArgumentBinding(string rawArgExpr, VbExecutionContext ctx)
+    {
+        if (string.IsNullOrWhiteSpace(rawArgExpr))
+            return new VbArgumentBinding { Value = VbValue.Empty };
+
+        var tokens = Tokenize(rawArgExpr);
+        if (tokens.Count == 0)
+            return new VbArgumentBinding { Value = VbValue.Empty };
+
+        int index = 0;
+        bool forceByVal = false;
+        if (tokens[index].Type == TokenType.Identifier &&
+            tokens[index].Value.Equals("ByVal", StringComparison.OrdinalIgnoreCase))
+        {
+            forceByVal = true;
+            index++;
+        }
+        else if (tokens[index].Type == TokenType.Identifier &&
+                 tokens[index].Value.Equals("ByRef", StringComparison.OrdinalIgnoreCase))
+        {
+            index++;
+        }
+
+        int start = index;
+        var val = ParseLogicalOr(tokens, ref index, ctx);
+        return BuildBindingFromTokenSlice(tokens, start, index, val, forceByVal, ctx);
+    }
+
+    public static void CommitArgumentBindings(IList<VbArgumentBinding> bindings, VbExecutionContext ctx)
+    {
+        for (int i = 0; i < bindings.Count; i++)
+        {
+            var b = bindings[i];
+            if (!b.WasModified || b.ForceByVal) continue;
+
+            if (!string.IsNullOrEmpty(b.VariableName))
+            {
+                ctx.SetVariable(b.VariableName, b.Value);
+            }
+            else if (b.TargetArray != null)
+            {
+                b.TargetArray.SetElement(b.ArrayElementIndex, b.Value);
+            }
+            else if (b.TargetObject != null && !string.IsNullOrEmpty(b.TargetPropertyName))
+            {
+                b.TargetObject.SetProperty(b.TargetPropertyName, b.Value);
+            }
+        }
+    }
+
+    private static bool IsReservedLiteralOrConstant(string ident)
+    {
+        if (ident.Equals("True", StringComparison.OrdinalIgnoreCase) ||
+            ident.Equals("False", StringComparison.OrdinalIgnoreCase) ||
+            ident.Equals("Nothing", StringComparison.OrdinalIgnoreCase) ||
+            ident.Equals("Null", StringComparison.OrdinalIgnoreCase) ||
+            ident.Equals("Empty", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+        return VbConstants.TryGetConstant(ident, out _);
     }
 
     private static List<VbValue> ParseArguments(List<Token> tokens, ref int index, VbExecutionContext ctx)
@@ -580,6 +950,11 @@ public static class VbExpressionEvaluator
                 else
                 {
                     current = ctrl.GetProperty(memberName);
+                    if (current.IsEmpty && ctx.ProcedureInvoker != null && ReferenceEquals(ctrl, ctx.ImplicitTarget))
+                    {
+                        var (handled, procRes) = ctx.ProcedureInvoker(memberName, Array.Empty<VbValue>());
+                        if (handled) current = procRes;
+                    }
                 }
             }
             else if (current.RawValue is VbErrObject err)

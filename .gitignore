@@ -42,8 +42,10 @@ $RECYCLE.BIN/
 *~
 *.lnk
 
-# Raw uncondensed books and sample folders in LIBRARY VB6 (keep condensed JSON/MD/TXT/PY tracked)
+# Raw uncondensed books, external research/decompilation DBs, and sample folders in LIBRARY VB6
 LIBRARY VB6/*.pdf
 LIBRARY VB6/VB6 Business  Distributed Objects/
+LIBRARY VB6/VB6-Research/
+GHIDRA_VB6.txt
 50c8f02c-4453-44a4-b639-e0c59efe7c90.jpg
 

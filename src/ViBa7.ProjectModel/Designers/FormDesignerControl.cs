@@ -63,6 +63,7 @@ public class FormDesignerControl
     public bool? TabStop { get; set; }
     public bool Enabled { get; set; } = true;
     public bool Visible { get; set; } = true;
+    public bool Stretch { get; set; }
 
     /// <summary>
     /// Intervalo en milisegundos entre eventos Timer para el control VB.Timer (0 a 65535).

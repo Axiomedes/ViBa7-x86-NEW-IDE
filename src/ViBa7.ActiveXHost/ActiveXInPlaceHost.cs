@@ -23,6 +23,7 @@ public class ActiveXInPlaceHost : Border, IDisposable
     private bool _nativeActivated;
     private bool _disposed;
     private bool _isSyncingProperties;
+    private bool _snapshotRefreshQueued;
 
     public string Clsid => _axControl.Clsid;
     public string ProgId { get; }
@@ -143,33 +144,40 @@ public class ActiveXInPlaceHost : Border, IDisposable
         {
             if (_disposed || !_nativeActivated || _axControl.HasInitializationError || _isSyncingProperties) return;
 
-            string propName = ResolvePropertyNameFromDispId(dispId);
-            if (BoundControl != null)
+            // Si la notificación ocurre sincrónicamente dentro de un Property Let en curso (ej. controles GDI+ como axLabelPlus),
+            // diferir tanto la lectura como la captura gráfica para no re-entrar OleDraw/WM_PRINT con el HDC bloqueado.
+            if (_axControl.IsMutatingProperty)
             {
-                if (!string.IsNullOrEmpty(propName))
+                ScheduleCoalescedSnapshotRefresh(dispId);
+                return;
+            }
+
+            string propName = ResolvePropertyNameFromDispId(dispId);
+            if (BoundControl != null && !string.IsNullOrEmpty(propName))
+            {
+                var liveVal = _axControl.GetPropertyValue(propName);
+                if (liveVal != null)
                 {
-                    var liveVal = _axControl.GetPropertyValue(propName);
-                    if (liveVal != null && !System.Runtime.InteropServices.Marshal.IsComObject(liveVal))
+                    if (System.Runtime.InteropServices.Marshal.IsComObject(liveVal))
+                    {
+                        try { System.Runtime.InteropServices.Marshal.ReleaseComObject(liveVal); } catch { }
+                    }
+                    else
                     {
                         string valStr = liveVal.ToString() ?? string.Empty;
                         BoundControl.SetCustomProperty(propName, valStr);
                         DesignerPropertyFactory.SynchronizeStandardProperties(BoundControl, propName, valStr);
                     }
                 }
-                else
-                {
-                    SyncToDesignerModel();
-                }
             }
 
-            RefreshVisualSnapshot();
-            HostPropertyChangedByOcx?.Invoke(this, dispId, propName);
+            ScheduleCoalescedSnapshotRefresh(dispId);
         };
 
         _axControl.ViewInvalidatedByOcx += () =>
         {
-            if (_disposed || !_nativeActivated || _axControl.HasInitializationError) return;
-            RefreshVisualSnapshot();
+            if (_disposed || !_nativeActivated || _axControl.HasInitializationError || _isSyncingProperties) return;
+            ScheduleCoalescedSnapshotRefresh(0);
         };
 
         _axControl.ExtenderBoundsChanged += () =>
@@ -182,6 +190,43 @@ public class ActiveXInPlaceHost : Border, IDisposable
             BoundControl.UpdateExtentsFromDimensions();
             HostExtenderBoundsChanged?.Invoke(this);
         };
+    }
+
+    private void ScheduleCoalescedSnapshotRefresh(int changedDispId)
+    {
+        if (_disposed || _snapshotRefreshQueued) return;
+        _snapshotRefreshQueued = true;
+
+        Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, new Action(() =>
+        {
+            _snapshotRefreshQueued = false;
+            if (_disposed || !_nativeActivated || _axControl.HasInitializationError) return;
+
+            if (changedDispId != 0 && BoundControl != null)
+            {
+                string propName = ResolvePropertyNameFromDispId(changedDispId);
+                if (!string.IsNullOrEmpty(propName))
+                {
+                    var liveVal = _axControl.GetPropertyValue(propName);
+                    if (liveVal != null)
+                    {
+                        if (System.Runtime.InteropServices.Marshal.IsComObject(liveVal))
+                        {
+                            try { System.Runtime.InteropServices.Marshal.ReleaseComObject(liveVal); } catch { }
+                        }
+                        else
+                        {
+                            string valStr = liveVal.ToString() ?? string.Empty;
+                            BoundControl.SetCustomProperty(propName, valStr);
+                            DesignerPropertyFactory.SynchronizeStandardProperties(BoundControl, propName, valStr);
+                        }
+                    }
+                }
+                HostPropertyChangedByOcx?.Invoke(this, changedDispId, propName);
+            }
+
+            RefreshVisualSnapshot();
+        }));
     }
 
     private string ResolvePropertyNameFromDispId(int dispId)
@@ -303,6 +348,8 @@ public class ActiveXInPlaceHost : Border, IDisposable
                 _snapshotImage.Source = bmpSource;
                 Child = _snapshotImage;
                 HasValidNativeVisual = true;
+                _lastSnapshotWidth = widthPx;
+                _lastSnapshotHeight = heightPx;
                 return true;
             }
         }
@@ -332,9 +379,12 @@ public class ActiveXInPlaceHost : Border, IDisposable
         return false;
     }
 
-    private void SyncPropertiesDictionaryToAx()
+    private int _lastSnapshotWidth;
+    private int _lastSnapshotHeight;
+
+    private bool SyncPropertiesDictionaryToAx()
     {
-        if (BoundControl == null) return;
+        if (BoundControl == null) return false;
 
         _isSyncingProperties = true;
         try
@@ -383,18 +433,31 @@ public class ActiveXInPlaceHost : Border, IDisposable
             }
         }
 
-        // 3. Configurar StdFont (IFontDisp) y StdPicture (IPictureDisp) principales
-        if (BoundControl.Font != null)
+        // 3. Configurar propiedades ambientales del contenedor (BackColor / ForeColor / Font del padre, nunca del propio control)
+        if (BoundControl.ParentControl?.BackColorHex != null)
+        {
+            _axControl.AmbientBackColorOle = ViBa7.ProjectModel.Execution.VbUserControlSurfaceProxy.HexToVbColor(BoundControl.ParentControl.BackColorHex);
+        }
+        if (BoundControl.ParentControl?.ForeColorHex != null)
+        {
+            _axControl.AmbientForeColorOle = ViBa7.ProjectModel.Execution.VbUserControlSurfaceProxy.HexToVbColor(BoundControl.ParentControl.ForeColorHex);
+        }
+
+        var ambientFontSource = BoundControl.ParentControl?.Font ?? BoundControl.Font;
+        if (ambientFontSource != null)
         {
             _axControl.ConfigureAmbientFont(
-                BoundControl.Font.Name,
-                (float)BoundControl.Font.Size,
-                BoundControl.Font.IsBold,
-                BoundControl.Font.Italic,
-                BoundControl.Font.Underline,
-                BoundControl.Font.Strikethrough,
-                (short)BoundControl.Font.Charset);
+                ambientFontSource.Name,
+                (float)ambientFontSource.Size,
+                ambientFontSource.IsBold,
+                ambientFontSource.Italic,
+                ambientFontSource.Underline,
+                ambientFontSource.Strikethrough,
+                (short)ambientFontSource.Charset);
+        }
 
+        if (BoundControl.Font != null)
+        {
             _axControl.SetFontProperty(
                 "Font",
                 BoundControl.Font.Name,
@@ -470,7 +533,8 @@ public class ActiveXInPlaceHost : Border, IDisposable
         if (BoundControl.ForeColorHex != null) props["ForeColor"] = BoundControl.ForeColorHex;
         if (BoundControl.BorderStyle.HasValue) props["BorderStyle"] = BoundControl.BorderStyle.Value.ToString();
 
-        _axControl.ApplyProperties(props);
+        bool anyApplied = _axControl.ApplyProperties(props);
+        return anyApplied;
         }
         finally
         {
@@ -716,7 +780,14 @@ public class ActiveXInPlaceHost : Border, IDisposable
                 var liveVal = _axControl.GetPropertyValue(p.Name);
                 if (liveVal != null)
                 {
-                    p.Value = liveVal.ToString() ?? string.Empty;
+                    if (System.Runtime.InteropServices.Marshal.IsComObject(liveVal))
+                    {
+                        try { System.Runtime.InteropServices.Marshal.ReleaseComObject(liveVal); } catch { }
+                    }
+                    else
+                    {
+                        p.Value = liveVal.ToString() ?? string.Empty;
+                    }
                 }
             }
         }
@@ -725,6 +796,12 @@ public class ActiveXInPlaceHost : Border, IDisposable
             var liveVal = _axControl.GetPropertyValue(kv.Key);
             if (liveVal != null)
             {
+                if (System.Runtime.InteropServices.Marshal.IsComObject(liveVal))
+                {
+                    try { System.Runtime.InteropServices.Marshal.ReleaseComObject(liveVal); } catch { }
+                    continue;
+                }
+
                 var existing = BoundControl.CustomProperties.Find(p => p.Name.Equals(kv.Key, StringComparison.OrdinalIgnoreCase));
                 if (existing != null)
                 {
@@ -752,23 +829,41 @@ public class ActiveXInPlaceHost : Border, IDisposable
     public void SyncFromDesignerModel()
     {
         if (BoundControl == null) return;
-        SyncPropertiesDictionaryToAx();
+        int w = Math.Max(24, (int)Math.Round(BoundControl.WidthPixels));
+        int h = Math.Max(20, (int)Math.Round(BoundControl.HeightPixels));
+        bool sizeChanged = w != _lastSnapshotWidth || h != _lastSnapshotHeight;
+        bool propsChanged = SyncPropertiesDictionaryToAx();
 
-        if (_nativeActivated && !_axControl.HasInitializationError)
+        if (_nativeActivated && !_axControl.HasInitializationError && (propsChanged || sizeChanged || !HasValidNativeVisual))
         {
-            RefreshVisualSnapshot();
+            RefreshVisualSnapshot(w, h);
         }
     }
 
     /// <summary>
-    /// Sincroniza un valor de propiedad individual modificado en el PropertyGrid hacia el control nativo.
+    /// Sincroniza un valor de propiedad individual modificado en el PropertyGrid hacia el control nativo,
+    /// leyendo de vuelta el valor validado por el OCX (ej. IconCharCode) y agendando refresco seguro.
     /// </summary>
     public void SetLiveProperty(string propertyName, object? value)
     {
-        _axControl.SetPropertyValue(propertyName, value);
+        if (_axControl.SetPropertyValue(propertyName, value) && BoundControl != null)
+        {
+            var validated = _axControl.GetPropertyValue(propertyName);
+            if (validated != null)
+            {
+                if (System.Runtime.InteropServices.Marshal.IsComObject(validated))
+                {
+                    try { System.Runtime.InteropServices.Marshal.ReleaseComObject(validated); } catch { }
+                }
+                else
+                {
+                    BoundControl.SetCustomProperty(propertyName, validated.ToString() ?? string.Empty);
+                }
+            }
+        }
         if (_nativeActivated && !_axControl.HasInitializationError)
         {
-            RefreshVisualSnapshot();
+            ScheduleCoalescedSnapshotRefresh(0);
         }
     }
 

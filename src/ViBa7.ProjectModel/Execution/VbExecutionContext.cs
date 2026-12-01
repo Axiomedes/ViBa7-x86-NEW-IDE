@@ -180,11 +180,125 @@ public class VbExecutionContext
     public Func<bool>? PauseHook { get; set; }
 
     public Stack<StackFrame> CallStack { get; } = new();
+    public Stack<VbValue> WithStack { get; } = new();
+    public ILiveControl? ImplicitTarget { get; set; }
+    public VbNativeDeclareDispatcher NativeDeclares { get; } = new();
+    public Func<string, VbValue[], (bool Handled, VbValue Result)>? ProcedureInvoker { get; set; }
+    public Func<string, IList<VbArgumentBinding>, (bool Handled, VbValue Result)>? BoundProcedureInvoker { get; set; }
+    public Func<string, VbValue, bool>? PropertyLetInvoker { get; set; }
     public Dictionary<string, VbValue> ModuleVariables { get; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, VbValue> StaticVariables { get; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, ILiveForm> ActiveForms { get; } = new(StringComparer.OrdinalIgnoreCase);
 
     public VbErrObject Err { get; } = new();
+    public VbDynamicObject App { get; } = CreateDefaultAppObject();
+
+    private readonly List<IntPtr> _pinnedBstrs = [];
+    private readonly List<(IntPtr Ptr, Action? WriteBack)> _pinnedBuffers = [];
+
+    private static VbDynamicObject CreateDefaultAppObject()
+    {
+        var app = new VbDynamicObject("App", "App");
+        int hInst = 0x00400000;
+        if (OperatingSystem.IsWindows())
+        {
+            try
+            {
+                hInst = (int)System.Diagnostics.Process.GetCurrentProcess().MainModule!.BaseAddress;
+            }
+            catch
+            {
+                hInst = 0x00400000;
+            }
+        }
+        app.SetProperty("hInstance", VbValue.FromLong(hInst));
+        app.SetProperty("Path", VbValue.FromString(Environment.CurrentDirectory));
+        app.SetProperty("Title", VbValue.FromString("ViBa7"));
+        app.SetProperty("EXEName", VbValue.FromString("ViBa7"));
+        app.SetProperty("Major", VbValue.FromLong(1));
+        app.SetProperty("Minor", VbValue.FromLong(0));
+        app.SetProperty("Revision", VbValue.FromLong(0));
+        app.SetProperty("LogMode", VbValue.FromLong(1));
+        return app;
+    }
+
+    public int PinStringBstr(string? text)
+    {
+        if (text == null) return 0;
+        IntPtr bstr = System.Runtime.InteropServices.Marshal.StringToBSTR(text);
+        _pinnedBstrs.Add(bstr);
+        return (int)bstr;
+    }
+
+    public unsafe int PinVariableOrArray(VbArgumentBinding binding)
+    {
+        if (binding.TargetArray != null)
+        {
+            var arr = binding.TargetArray;
+            int startIdx = binding.ArrayElementIndex;
+            byte[] bytes = arr.ToNativeBytes(startIdx, NativeDeclares.UdtRegistry);
+            IntPtr mem = System.Runtime.InteropServices.Marshal.AllocHGlobal(bytes.Length);
+            System.Runtime.InteropServices.Marshal.Copy(bytes, 0, mem, bytes.Length);
+            int len = bytes.Length;
+            _pinnedBuffers.Add((mem, () =>
+            {
+                var span = new ReadOnlySpan<byte>((void*)mem, len);
+                arr.ReadFromNativeBytes(startIdx, span, NativeDeclares.UdtRegistry);
+            }));
+            return (int)mem;
+        }
+
+        if (binding.Value.RawValue is VbDynamicObject udtObj &&
+            NativeDeclares.UdtRegistry.TryGetLayout(udtObj.TypeName, out var layout) &&
+            layout != null)
+        {
+            byte[] bytes = new byte[layout.TotalSize];
+            layout.WriteToSpan(udtObj, bytes, NativeDeclares.UdtRegistry);
+            IntPtr mem = System.Runtime.InteropServices.Marshal.AllocHGlobal(bytes.Length);
+            System.Runtime.InteropServices.Marshal.Copy(bytes, 0, mem, bytes.Length);
+            int len = bytes.Length;
+            _pinnedBuffers.Add((mem, () =>
+            {
+                var span = new ReadOnlySpan<byte>((void*)mem, len);
+                layout.ReadFromSpan(udtObj, span, NativeDeclares.UdtRegistry);
+            }));
+            return (int)mem;
+        }
+
+        IntPtr scalarMem = System.Runtime.InteropServices.Marshal.AllocHGlobal(8);
+        *(int*)scalarMem = binding.Value.AsLong();
+        string? varName = binding.VariableName;
+        _pinnedBuffers.Add((scalarMem, () =>
+        {
+            if (!string.IsNullOrEmpty(varName))
+            {
+                SetVariable(varName, VbValue.FromLong(*(int*)scalarMem));
+            }
+        }));
+        return (int)scalarMem;
+    }
+
+    public void FlushAndReleasePinnedMemory()
+    {
+        foreach (var (ptr, wb) in _pinnedBuffers)
+        {
+            try { wb?.Invoke(); } catch { }
+            if (ptr != IntPtr.Zero)
+            {
+                System.Runtime.InteropServices.Marshal.FreeHGlobal(ptr);
+            }
+        }
+        _pinnedBuffers.Clear();
+
+        foreach (var bstr in _pinnedBstrs)
+        {
+            if (bstr != IntPtr.Zero)
+            {
+                System.Runtime.InteropServices.Marshal.FreeBSTR(bstr);
+            }
+        }
+        _pinnedBstrs.Clear();
+    }
 
     public HashSet<(string FilePath, int LineNumber)> Breakpoints { get; } = [];
 
@@ -243,6 +357,10 @@ public class VbExecutionContext
         {
             return VbValue.FromObject(Err);
         }
+        if (name.Equals("App", StringComparison.OrdinalIgnoreCase))
+        {
+            return VbValue.FromObject(App);
+        }
 
         // 1. Variable local en el marco actual
         if (CurrentFrame != null && CurrentFrame.LocalVariables.TryGetValue(name, out var localVal))
@@ -280,6 +398,15 @@ public class VbExecutionContext
         if (VbConstants.TryGetConstant(name, out var constVal))
         {
             return constVal;
+        }
+
+        if (ImplicitTarget != null)
+        {
+            var implicitProp = ImplicitTarget.GetProperty(name);
+            if (!implicitProp.IsEmpty)
+            {
+                return implicitProp;
+            }
         }
 
         return VbValue.Empty;
@@ -385,7 +512,9 @@ public class VbExecutionContext
 
     public void Clear()
     {
+        FlushAndReleasePinnedMemory();
         CallStack.Clear();
+        WithStack.Clear();
         ModuleVariables.Clear();
         StaticVariables.Clear();
         ActiveForms.Clear();
@@ -395,5 +524,81 @@ public class VbExecutionContext
         PausedFilePath = null;
         PausedLineNumber = 0;
         StepOverFrameDepth = 0;
+    }
+}
+
+/// <summary>
+/// Objeto dinámico ligero que emula estructuras Type...End Type (ej. RECT, POINTAPI)
+/// u objetos auxiliares (Font, Ambient, Extender) en tiempo de diseño/ejecución.
+/// </summary>
+public class VbDynamicObject : ILiveControl, IConvertible
+{
+    private readonly Dictionary<string, VbValue> _props = new(StringComparer.OrdinalIgnoreCase);
+
+    public string Name { get; }
+    public string TypeName { get; }
+
+    public VbDynamicObject(string name = "DynamicObject", string typeName = "Object")
+    {
+        Name = name;
+        TypeName = typeName;
+    }
+
+    public VbValue GetProperty(string propertyName)
+    {
+        return _props.TryGetValue(propertyName, out var val) ? val : VbValue.Empty;
+    }
+
+    public void SetProperty(string propertyName, VbValue value)
+    {
+        _props[propertyName] = value;
+    }
+
+    public VbValue InvokeMethod(string methodName, VbValue[] args)
+    {
+        return GetProperty(methodName);
+    }
+
+    private VbValue GetDefaultValue()
+    {
+        if (_props.TryGetValue("Value", out var v) && !v.IsEmpty) return v;
+        if (_props.TryGetValue("Text", out var t) && !t.IsEmpty) return t;
+        if (_props.TryGetValue("Caption", out var c) && !c.IsEmpty) return c;
+        return VbValue.Empty;
+    }
+
+    public TypeCode GetTypeCode() => TypeCode.Object;
+    public bool ToBoolean(IFormatProvider? provider) => GetDefaultValue().AsBoolean();
+    public byte ToByte(IFormatProvider? provider) => (byte)ToInt32(provider);
+    public char ToChar(IFormatProvider? provider)
+    {
+        string s = ToString(provider);
+        return s.Length > 0 ? s[0] : '\0';
+    }
+    public DateTime ToDateTime(IFormatProvider? provider) => GetDefaultValue().AsDate();
+    public decimal ToDecimal(IFormatProvider? provider) => (decimal)ToDouble(provider);
+    public double ToDouble(IFormatProvider? provider) => GetDefaultValue().AsDouble();
+    public short ToInt16(IFormatProvider? provider) => (short)ToInt32(provider);
+    public int ToInt32(IFormatProvider? provider) => GetDefaultValue().AsLong();
+    public long ToInt64(IFormatProvider? provider) => (long)GetDefaultValue().AsDouble();
+    public sbyte ToSByte(IFormatProvider? provider) => (sbyte)ToInt32(provider);
+    public float ToSingle(IFormatProvider? provider) => (float)ToDouble(provider);
+    public ushort ToUInt16(IFormatProvider? provider) => (ushort)ToInt32(provider);
+    public uint ToUInt32(IFormatProvider? provider) => (uint)ToInt32(provider);
+    public ulong ToUInt64(IFormatProvider? provider) => (ulong)ToInt64(provider);
+    public string ToString(IFormatProvider? provider)
+    {
+        var def = GetDefaultValue();
+        return def.IsEmpty ? Name : def.AsString();
+    }
+    public object ToType(Type conversionType, IFormatProvider? provider)
+    {
+        if (conversionType == typeof(string)) return ToString(provider);
+        if (conversionType == typeof(int)) return ToInt32(provider);
+        if (conversionType == typeof(double)) return ToDouble(provider);
+        if (conversionType == typeof(bool)) return ToBoolean(provider);
+        if (conversionType == typeof(long)) return ToInt64(provider);
+        if (conversionType.IsInstanceOfType(this)) return this;
+        return Convert.ChangeType(ToString(provider), conversionType, provider);
     }
 }
