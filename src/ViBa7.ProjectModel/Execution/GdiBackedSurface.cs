@@ -23,6 +23,52 @@ public sealed unsafe class GdiBackedSurface : IDisposable
     private static readonly object s_gdiPlusLock = new();
     private static IntPtr s_gdiPlusToken;
     private static bool s_gdiPlusInitialized;
+    private static double s_systemDpiX;
+    private static double s_systemDpiY;
+
+    public static double SystemDpiX
+    {
+        get
+        {
+            EnsureSystemDpiQueried();
+            return s_systemDpiX;
+        }
+    }
+
+    public static double SystemDpiY
+    {
+        get
+        {
+            EnsureSystemDpiQueried();
+            return s_systemDpiY;
+        }
+    }
+
+    private static void EnsureSystemDpiQueried()
+    {
+        if (s_systemDpiX > 0 && s_systemDpiY > 0) return;
+        double dx = 96.0, dy = 96.0;
+        if (OperatingSystem.IsWindows())
+        {
+            IntPtr hdc = GetDC(IntPtr.Zero);
+            if (hdc != IntPtr.Zero)
+            {
+                try
+                {
+                    int lx = GetDeviceCaps(hdc, 88); // LOGPIXELSX
+                    int ly = GetDeviceCaps(hdc, 90); // LOGPIXELSY
+                    if (lx >= 72) dx = lx;
+                    if (ly >= 72) dy = ly;
+                }
+                finally
+                {
+                    ReleaseDC(IntPtr.Zero, hdc);
+                }
+            }
+        }
+        s_systemDpiX = dx;
+        s_systemDpiY = dy;
+    }
 
     [ThreadStatic]
     private static IntPtr t_parkingContainerHwnd;
@@ -702,6 +748,12 @@ public sealed unsafe class GdiBackedSurface : IDisposable
 
     [DllImport("user32.dll")]
     private static extern int GetSysColor(int nIndex);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetDC(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern IntPtr CreateWindowExW(

@@ -123,8 +123,10 @@ public class VbUserControlSurfaceProxy : ILiveControl, IDisposable
     public Action? OnRefreshRequested { get; set; }
     public Action<string>? OnPropertyChanged { get; set; }
 
-    public double WidthPixels => Math.Max(1.0, WidthTwips / FormDesignerControl.TwipsPerPixel);
-    public double HeightPixels => Math.Max(1.0, HeightTwips / FormDesignerControl.TwipsPerPixel);
+    public double TwipsPerPixelX => 1440.0 / GdiBackedSurface.SystemDpiX;
+    public double TwipsPerPixelY => 1440.0 / GdiBackedSurface.SystemDpiY;
+    public double WidthPixels => Math.Max(1.0, WidthTwips / TwipsPerPixelX);
+    public double HeightPixels => Math.Max(1.0, HeightTwips / TwipsPerPixelY);
 
     public double ScaleWidth
     {

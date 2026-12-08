@@ -3194,11 +3194,13 @@ public static class ControlVisualRenderer
         if (w <= 0 || h <= 0 || surface.RenderedBgraPixels.Length < w * h * 4)
             return null;
 
+        double dpiX = ViBa7.ProjectModel.Execution.GdiBackedSurface.SystemDpiX;
+        double dpiY = ViBa7.ProjectModel.Execution.GdiBackedSurface.SystemDpiY;
         var bmp = BitmapSource.Create(
             w,
             h,
-            96.0,
-            96.0,
+            dpiX,
+            dpiY,
             PixelFormats.Bgra32,
             null,
             surface.RenderedBgraPixels,

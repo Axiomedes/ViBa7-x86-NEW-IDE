@@ -200,7 +200,9 @@ public partial class FormDesignSurface : UserControl
             return;
         }
 
-        var currentControls = CurrentModel.NonMenuControls.ToHashSet();
+        var currentControls = CurrentModel.GetAllControls()
+            .Where(c => !c.TypeName.Equals("VB.Menu", StringComparison.OrdinalIgnoreCase))
+            .ToHashSet();
 
         if (CurrentModel.IsUserControl && !string.IsNullOrWhiteSpace(CurrentModel.SourceCode))
         {

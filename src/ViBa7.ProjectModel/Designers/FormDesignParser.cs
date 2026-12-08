@@ -1114,7 +1114,18 @@ public static class FormDesignParser
                     {
                         bool isSafeArrayProp = Resources.FrxResourceFile.TryUnwrapVbSafeArrayBlock(rawBlock, out byte[] unwrappedArray, out ushort elemVt, out _);
                         ctrl.BinaryProperties[prop.Name] = isSafeArrayProp ? unwrappedArray : rawBlock;
-                        if (isSafeArrayProp && elemVt == 0x0011 && (propUpper.StartsWith("CAPTION", StringComparison.Ordinal) || propUpper.StartsWith("TEXT", StringComparison.Ordinal) || propUpper.Contains("TITLE", StringComparison.Ordinal)) && Resources.FrxResourceFile.TryDecodeUtf16ByteArrayProperty(unwrappedArray, out string utf16Text)) { prop.Value = utf16Text; if (propUpper == "CAPTION" && string.IsNullOrEmpty(ctrl.Caption)) ctrl.Caption = utf16Text; }
+                        if (isSafeArrayProp && elemVt == 0x0011 && (propUpper.StartsWith("CAPTION", StringComparison.Ordinal) || propUpper.StartsWith("TEXT", StringComparison.Ordinal) || propUpper.Contains("TITLE", StringComparison.Ordinal)))
+                        {
+                            if (unwrappedArray.Length == 0)
+                            {
+                                prop.Value = string.Empty;
+                            }
+                            else if (Resources.FrxResourceFile.TryDecodeUtf16ByteArrayProperty(unwrappedArray, out string utf16Text))
+                            {
+                                prop.Value = utf16Text;
+                                if (propUpper == "CAPTION" && string.IsNullOrEmpty(ctrl.Caption)) ctrl.Caption = utf16Text;
+                            }
+                        }
                         bool isNamedNonStateProp = isSafeArrayProp || propUpper.EndsWith("PICTURE", StringComparison.Ordinal) || propUpper.EndsWith("ICON", StringComparison.Ordinal) || propUpper.EndsWith("IMAGE", StringComparison.Ordinal) || propUpper.StartsWith("CAPTION", StringComparison.Ordinal) || propUpper.StartsWith("TEXT", StringComparison.Ordinal) || propUpper.Contains("COLOR", StringComparison.Ordinal) || propUpper.Contains("FONT", StringComparison.Ordinal);
 
                         bool isStateProp = prop.Name.StartsWith("Object.", StringComparison.OrdinalIgnoreCase) ||

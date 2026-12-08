@@ -543,4 +543,60 @@ public class PhaseABGdiPlusAndUserControlTests
             }
         });
     }
+
+    [Fact]
+    public void ActiveXRuntimeHost_AppliesIconFontAndExposesOleContainerSiteWithoutClientSiteErrors()
+    {
+        if (!OperatingSystem.IsWindows() || IntPtr.Size != 4) return;
+        string frmPath = Path.Combine(ServtecRoot, "FORMS", "FMDImain.frm");
+        if (!File.Exists(frmPath))
+            return;
+
+        RunInSta(() =>
+        {
+            var model = LoadFormOrCtlFromFile(frmPath);
+            var axBtn = model.GetAllControls()
+                .FirstOrDefault(c => c.TypeName.Contains("axLabelPlus", StringComparison.OrdinalIgnoreCase) &&
+                                     c.FontProperties.ContainsKey("IconFont"));
+            Assert.NotNull(axBtn);
+            Assert.Equal("IcoFont", axBtn!.FontProperties["IconFont"].Name, ignoreCase: true);
+
+            if (!ActiveXHostFactory.TryResolveClsid(axBtn.TypeName, out string clsid) ||
+                !ActiveXHostFactory.IsControlRegistered(clsid, out _))
+            {
+                return;
+            }
+
+            using var rtHost = ActiveXHostFactory.TryCreateRuntimeHost(axBtn);
+            Assert.NotNull(rtHost);
+            Assert.NotNull(rtHost!.AxControl.ContainerObject);
+            Assert.NotNull(rtHost.AxControl.Extender.Parent);
+            Assert.NotNull(rtHost.AxControl.Extender.Container);
+
+            // Verificar que IOleClientSite::GetContainer retorna S_OK y un IOleContainer válido
+            var oleSite = (ViBa7.ActiveXHost.Native.IOleClientSite)rtHost.AxControl.GetType()
+                .GetField("_oleClientSite", BindingFlags.NonPublic | BindingFlags.Instance)!
+                .GetValue(rtHost.AxControl)!;
+            int hrContainer = oleSite.GetContainer(out IntPtr pContainer);
+            Assert.Equal(0, hrContainer);
+            Assert.NotEqual(IntPtr.Zero, pContainer);
+            Marshal.Release(pContainer);
+
+            // Inicializar control en modo ejecución (UserMode = True) y verificar que recibió IconFont ("IcoFont") y no falló
+            Assert.True(rtHost.EnsureControlCreatedEarly());
+            Assert.False(rtHost.AxControl.HasInitializationError);
+
+            object? iconFontObj = rtHost.AxControl.GetPropertyValue("IconFont");
+            Assert.NotNull(iconFontObj);
+            object? fontName = DynamicActiveXControl.InvokeComDispatchMember(iconFontObj!, "Name");
+            Assert.Equal("IcoFont", fontName?.ToString(), ignoreCase: true);
+            if (Marshal.IsComObject(iconFontObj!))
+            {
+                Marshal.ReleaseComObject(iconFontObj);
+            }
+
+            // Verificar persistencia segura (sin Error 440 en VbPropertyBag.Write)
+            Assert.True(rtHost.AxControl.SavePersistenceState(clearDirty: false));
+        });
+    }
 }

@@ -145,7 +145,7 @@ public sealed class ActiveXWin32HwndHost : HwndHost
 
     protected override void DestroyWindowCore(HandleRef hwnd)
     {
-        if (_attachExistingControl)
+        if (_attachExistingControl || !_axControl.IsDisposed)
         {
             _axControl.DetachToSharedParking(_axControl.Width, _axControl.Height);
         }
@@ -466,17 +466,30 @@ public sealed class ActiveXRuntimeHost : Border, IDisposable
             }
         }
 
-        if (model.Font != null)
+        if (model.ParentControl?.BackColorHex != null)
+        {
+            axControl.AmbientBackColorOle = ViBa7.ProjectModel.Execution.VbUserControlSurfaceProxy.HexToVbColor(model.ParentControl.BackColorHex);
+        }
+        if (model.ParentControl?.ForeColorHex != null)
+        {
+            axControl.AmbientForeColorOle = ViBa7.ProjectModel.Execution.VbUserControlSurfaceProxy.HexToVbColor(model.ParentControl.ForeColorHex);
+        }
+
+        var ambientFontSource = model.ParentControl?.Font ?? model.Font;
+        if (ambientFontSource != null)
         {
             axControl.ConfigureAmbientFont(
-                model.Font.Name,
-                (float)model.Font.Size,
-                model.Font.IsBold,
-                model.Font.Italic,
-                model.Font.Underline,
-                model.Font.Strikethrough,
-                (short)model.Font.Charset);
+                ambientFontSource.Name,
+                (float)ambientFontSource.Size,
+                ambientFontSource.IsBold,
+                ambientFontSource.Italic,
+                ambientFontSource.Underline,
+                ambientFontSource.Strikethrough,
+                (short)ambientFontSource.Charset);
+        }
 
+        if (model.Font != null)
+        {
             axControl.SetFontProperty(
                 "Font",
                 model.Font.Name,
@@ -486,6 +499,24 @@ public sealed class ActiveXRuntimeHost : Border, IDisposable
                 model.Font.Underline,
                 model.Font.Strikethrough,
                 (short)model.Font.Charset);
+        }
+
+        // Configurar fuentes expuestas adicionales (ej. IconFont, Caption1Font, Caption2Font)
+        foreach (var fontKvp in model.FontProperties)
+        {
+            var f = fontKvp.Value;
+            if (f != null && !string.IsNullOrWhiteSpace(f.Name) && !fontKvp.Key.Equals("Font", StringComparison.OrdinalIgnoreCase))
+            {
+                axControl.SetFontProperty(
+                    fontKvp.Key,
+                    f.Name,
+                    (float)f.Size,
+                    f.IsBold,
+                    f.Italic,
+                    f.Underline,
+                    f.Strikethrough,
+                    (short)f.Charset);
+            }
         }
 
         if (model.PictureData is { Length: > 0 })

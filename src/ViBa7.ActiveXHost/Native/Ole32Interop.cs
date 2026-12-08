@@ -195,6 +195,30 @@ public interface IOleControlSite
 }
 
 [ComImport]
+[Guid("0000011A-0000-0000-C000-000000000046")]
+[InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface IParseDisplayName
+{
+    [PreserveSig]
+    int ParseDisplayName(IntPtr pbc, [MarshalAs(UnmanagedType.LPWStr)] string pszDisplayName, out uint pchEaten, out IntPtr ppmkOut);
+}
+
+[ComImport]
+[Guid("0000011B-0000-0000-C000-000000000046")]
+[InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface IOleContainer : IParseDisplayName
+{
+    [PreserveSig]
+    new int ParseDisplayName(IntPtr pbc, [MarshalAs(UnmanagedType.LPWStr)] string pszDisplayName, out uint pchEaten, out IntPtr ppmkOut);
+
+    [PreserveSig]
+    int EnumObjects(uint grfFlags, out IntPtr ppenum);
+
+    [PreserveSig]
+    int LockContainer([MarshalAs(UnmanagedType.Bool)] bool fLock);
+}
+
+[ComImport]
 [Guid("00000118-0000-0000-C000-000000000046")]
 [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 public interface IOleClientSite
@@ -649,7 +673,7 @@ public interface IPropertyBag
     [PreserveSig]
     int Write(
         [In, MarshalAs(UnmanagedType.LPWStr)] string pszPropName,
-        [In, MarshalAs(UnmanagedType.Struct)] ref object pVar);
+        IntPtr pVar);
 }
 
 [ComImport]
@@ -1596,10 +1620,9 @@ public sealed class NativeDialogGuard : IDisposable
                 if ((style & (int)Ole32Interop.WS_CHILD) == 0)
                 {
                     DialogSuppressed = true;
-                    Ole32Interop.EndDialog(wParam, (IntPtr)1);
                     Ole32Interop.PostMessageW(wParam, Ole32Interop.WM_COMMAND, (IntPtr)1, IntPtr.Zero);
+                    Ole32Interop.PostMessageW(wParam, Ole32Interop.WM_COMMAND, (IntPtr)2, IntPtr.Zero);
                     Ole32Interop.PostMessageW(wParam, Ole32Interop.WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
-                    return (IntPtr)1;
                 }
             }
         }

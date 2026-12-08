@@ -1227,7 +1227,14 @@ public partial class LiveFormWindow : Window
             }
             else
             {
-                _host.InvokeProcedure("Form_Load", _model.Name);
+                if (_host.HasProcedure("MDIForm_Load", _model.Name))
+                {
+                    _host.InvokeProcedure("MDIForm_Load", _model.Name);
+                }
+                else
+                {
+                    _host.InvokeProcedure("Form_Load", _model.Name);
+                }
             }
         };
 
@@ -1270,6 +1277,20 @@ public partial class LiveFormWindow : Window
                 }
                 _host.InvokeProcedure("Form_Unload", _model.Name, VbValue.FromLong(0));
             }
+
+            // Liberar ActiveXRuntimeHost ANTES de que WPF destruya el HWND nativo de la ventana y sus hijos Win32
+            // (previene crashes en controles GDI+ como AlphaImgCtl / axLabelPlus durante UserControl_Terminate).
+            foreach (var timer in _activeTimers)
+            {
+                timer.Stop();
+            }
+            _activeTimers.Clear();
+
+            foreach (var disp in _disposableRuntimeHosts)
+            {
+                try { disp.Dispose(); } catch { }
+            }
+            _disposableRuntimeHosts.Clear();
         };
 
         Closed += (s, e) =>

@@ -314,7 +314,7 @@ public sealed unsafe class VbNativeDeclareDispatcher
     private static readonly ConcurrentDictionary<(IntPtr Lib, string Entry), IntPtr> s_resolvedExports = new();
 
     private static readonly Regex s_declareRegex = new(
-        @"^(?:(?:Public|Private)\s+)?Declare\s+(?:PtrSafe\s+)?(Function|Sub)\s+([a-zA-Z0-9_]+)\s+Lib\s+""([^""]+)""(?:\s+Alias\s+""([^""]+)"")?\s*(?:\((.*?)\))?(?:\s+As\s+([a-zA-Z0-9_]+(?:\(\))?))?\s*$",
+        @"^(?:(?:Public|Private)\s+)?Declare\s+(?:PtrSafe\s+)?(Function|Sub)\s+([a-zA-Z0-9_]+)\s+Lib\s+""([^""]+)""(?:\s+Alias\s+""([^""]+)"")?\s*(?:\((.*)\))?(?:\s+As\s+([a-zA-Z0-9_]+(?:\(\))?))?\s*$",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     private readonly Dictionary<string, VbDeclareSignature> _declares = new(StringComparer.OrdinalIgnoreCase);

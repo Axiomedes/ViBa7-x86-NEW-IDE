@@ -61,7 +61,7 @@ public class LiveExecutionHost
         string[] allLines = preprocessedCode.Replace("\r\n", "\n").Split('\n');
 
         var procRegex = new Regex(
-            @"^\s*(?:(?:Public|Private|Friend|Static)\s+)?(Sub|Function|Property\s+Get|Property\s+Let|Property\s+Set)\s+([a-zA-Z0-9_]+)\s*(?:\((.*?)\))?(?:\s+As\s+([a-zA-Z0-9_]+(?:\(\))?))?",
+            @"^\s*(?:(?:Public|Private|Friend|Static)\s+)?(Sub|Function|Property\s+Get|Property\s+Let|Property\s+Set)\s+([a-zA-Z0-9_]+)\s*(?:\((.*)\))?(?:\s+As\s+([a-zA-Z0-9_]+(?:\(\))?))?\s*$",
             RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
         foreach (var block in blocks)
@@ -81,7 +81,8 @@ public class LiveExecutionHost
                     headerEnd++;
                 }
 
-                var match = procRegex.Match(fullHeader);
+                string cleanHeader = StripComment(fullHeader).Trim();
+                var match = procRegex.Match(cleanHeader);
                 if (!match.Success) continue;
 
                 string procKind = Regex.Replace(match.Groups[1].Value.Trim(), @"\s+", " ");

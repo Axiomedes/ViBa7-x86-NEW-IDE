@@ -142,11 +142,38 @@ public sealed class VbPropertyBag : IPropertyBag, IErrorLog
         return E_INVALIDARG;
     }
 
-    public int Write(string pszPropName, ref object pVar)
+    public int Write(string pszPropName, IntPtr pVar)
     {
-        if (!string.IsNullOrWhiteSpace(pszPropName) && pVar != null)
+        if (!string.IsNullOrWhiteSpace(pszPropName) && pVar != IntPtr.Zero)
         {
-            _values[pszPropName] = pVar;
+            try
+            {
+                // Leer vt (primeros 2 bytes del VARIANT) para evitar fallo del marshaler con SAFEARRAY sin inicializar (parray == NULL)
+                short vt = Marshal.ReadInt16(pVar);
+                const short VT_ARRAY = 0x2000;
+                if ((vt & VT_ARRAY) != 0)
+                {
+                    IntPtr parray = Marshal.ReadIntPtr(pVar, 8);
+                    if (parray == IntPtr.Zero)
+                    {
+                        _values[pszPropName] = Array.Empty<byte>();
+                        return S_OK;
+                    }
+                }
+
+                if (vt != 0 && vt != 1) // VT_EMPTY / VT_NULL
+                {
+                    object? val = Marshal.GetObjectForNativeVariant(pVar);
+                    if (val != null)
+                    {
+                        _values[pszPropName] = val;
+                    }
+                }
+            }
+            catch
+            {
+                // Nunca retornar HRESULT de error hacia msvbvm60.dll durante WriteProperty (evita Error 440)
+            }
         }
         return S_OK;
     }
@@ -180,6 +207,49 @@ public sealed class ActiveXDesignSite : ISite
     }
 
     public object? GetService(Type serviceType) => null;
+}
+
+/// <summary>
+/// Objeto contenedor COM (IOleContainer + IDispatch) devuelto por IOleClientSite::GetContainer
+/// y expuesto como Extender.Parent / Extender.Container para controles VB6 (ej. axLabelPlus, AxGButtonLabel, LynxDataCombo)
+/// que consultan UserControl.Parent, Extender.Parent.Controls o Extender.Container.hWnd.
+/// </summary>
+[ComVisible(true)]
+[ClassInterface(ClassInterfaceType.AutoDispatch)]
+public sealed class OleContainerSite : IOleContainer
+{
+    private const int S_OK = 0;
+    private const int E_NOTIMPL = unchecked((int)0x80004001);
+
+    private readonly DynamicActiveXControl _owner;
+
+    public OleContainerSite(DynamicActiveXControl owner)
+    {
+        _owner = owner ?? throw new ArgumentNullException(nameof(owner));
+    }
+
+    public int hWnd => (int)_owner.GetHostWindowHandle();
+    public int hwnd => hWnd;
+    public int BackColor => _owner.AmbientBackColorOle;
+    public int ForeColor => _owner.AmbientForeColorOle;
+    public short ScaleMode => 1; // vbTwips
+    public string Name => "Form1";
+    public object[] Controls => Array.Empty<object>();
+
+    public int ParseDisplayName(IntPtr pbc, string pszDisplayName, out uint pchEaten, out IntPtr ppmkOut)
+    {
+        pchEaten = 0;
+        ppmkOut = IntPtr.Zero;
+        return E_NOTIMPL;
+    }
+
+    public int EnumObjects(uint grfFlags, out IntPtr ppenum)
+    {
+        ppenum = IntPtr.Zero;
+        return E_NOTIMPL;
+    }
+
+    public int LockContainer(bool fLock) => S_OK;
 }
 
 /// <summary>
@@ -284,8 +354,8 @@ public sealed class OleDesignClientSite : IOleClientSite, IOleInPlaceSite, IOleI
 
     public int GetContainer(out IntPtr ppContainer)
     {
-        ppContainer = IntPtr.Zero;
-        return E_NOINTERFACE;
+        ppContainer = Marshal.GetComInterfaceForObject(_owner.ContainerObject, typeof(IOleContainer));
+        return ppContainer != IntPtr.Zero ? S_OK : E_NOINTERFACE;
     }
 
     public int ShowObject() => S_OK;
@@ -319,8 +389,8 @@ public sealed class OleDesignClientSite : IOleClientSite, IOleInPlaceSite, IOleI
         // Vital: Controles de MFC (COleControl::OnActivateInPlace) y Delphi desreferencian ppFrame sin validar null.
         ppFrame = Marshal.GetComInterfaceForObject(this, typeof(IOleInPlaceFrame));
         ppDoc = IntPtr.Zero;
-        int w = Math.Max(16, _owner.Width);
-        int h = Math.Max(16, _owner.Height);
+        int w = Math.Max(16, (int)Math.Round(_owner.Width * GdiBackedSurface.SystemDpiX / 96.0));
+        int h = Math.Max(16, (int)Math.Round(_owner.Height * GdiBackedSurface.SystemDpiY / 96.0));
         lprcPosRect = new COMRECT(0, 0, w, h);
         lprcClipRect = new COMRECT(0, 0, w, h);
 
@@ -621,6 +691,13 @@ public class DynamicActiveXControl : IComponent, IDisposable
     private readonly Dictionary<string, string> _lastAppliedProperties = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, string> _lastAppliedFonts = new(StringComparer.OrdinalIgnoreCase);
 
+    public bool IsDisposed => _disposed;
+
+    /// <summary>
+    /// Contenedor COM (IOleContainer + IDispatch) para UserControl.Parent / Extender.Parent / Extender.Container.
+    /// </summary>
+    public OleContainerSite ContainerObject { get; }
+
     /// <summary>
     /// Indica si ocurrió un error durante la inicialización o activación COM del control.
     /// </summary>
@@ -714,6 +791,7 @@ public class DynamicActiveXControl : IComponent, IDisposable
         _width = Math.Max(16, initialWidth);
         _height = Math.Max(16, initialHeight);
         _oleClientSite = new OleDesignClientSite(this);
+        ContainerObject = new OleContainerSite(this);
         Extender = new VbControlExtender(this);
     }
 
@@ -898,7 +976,7 @@ public class DynamicActiveXControl : IComponent, IDisposable
         if (binaryProperties == null) return;
         foreach (var kvp in binaryProperties)
         {
-            if (kvp.Value != null && kvp.Value.Length > 0)
+            if (kvp.Value != null)
             {
                 _pendingBinaryProperties[kvp.Key] = kvp.Value;
             }
@@ -972,23 +1050,28 @@ public class DynamicActiveXControl : IComponent, IDisposable
         using var guard = new NativeDialogGuard();
         try
         {
+            double dpiX = GdiBackedSurface.SystemDpiX;
+            double dpiY = GdiBackedSurface.SystemDpiY;
+            int physW = Math.Max(16, (int)Math.Round(widthPx * dpiX / 96.0));
+            int physH = Math.Max(16, (int)Math.Round(heightPx * dpiY / 96.0));
+
             if (_ocxInstance is IOleObject oleObj)
             {
-                // Conversión de píxeles (96 DPI) a unidades HIMETRIC (2540 por pulgada)
-                int cxHimetric = Math.Max(100, (int)Math.Round(widthPx * 2540.0 / 96.0));
-                int cyHimetric = Math.Max(100, (int)Math.Round(heightPx * 2540.0 / 96.0));
+                // msvbvm60.dll convierte HIMETRIC usando 96 DPI base; escalar a physW/physH alinea ScaleWidth/ScaleHeight con el DPI físico de OleDraw y GDI+
+                int cxHimetric = Math.Max(100, (int)Math.Round(physW * 2540.0 / 96.0));
+                int cyHimetric = Math.Max(100, (int)Math.Round(physH * 2540.0 / 96.0));
                 var sizel = new SIZEL(cxHimetric, cyHimetric);
                 oleObj.SetExtent(Ole32Interop.DVASPECT_CONTENT, ref sizel);
             }
 
             if (_ocxInstance is IOleInPlaceObject inPlaceObj)
             {
-                var rect = new COMRECT(0, 0, widthPx, heightPx);
+                var rect = new COMRECT(0, 0, physW, physH);
                 inPlaceObj.SetObjectRects(ref rect, ref rect);
 
                 if (inPlaceObj.GetWindow(out IntPtr ctrlHwnd) == 0 && ctrlHwnd != IntPtr.Zero)
                 {
-                    Ole32Interop.MoveWindow(ctrlHwnd, 0, 0, widthPx, heightPx, true);
+                    Ole32Interop.MoveWindow(ctrlHwnd, 0, 0, physW, physH, true);
                 }
             }
         }
@@ -1279,7 +1362,9 @@ public class DynamicActiveXControl : IComponent, IDisposable
                 try
                 {
                     IntPtr hostHwnd = GetHostWindowHandle();
-                    var posRect = new COMRECT(0, 0, _width, _height);
+                    int physW = Math.Max(16, (int)Math.Round(_width * GdiBackedSurface.SystemDpiX / 96.0));
+                    int physH = Math.Max(16, (int)Math.Round(_height * GdiBackedSurface.SystemDpiY / 96.0));
+                    var posRect = new COMRECT(0, 0, physW, physH);
                     int hrVerb = oleActivate.DoVerb(
                         Ole32Interop.OLEIVERB_INPLACEACTIVATE,
                         IntPtr.Zero,
@@ -1691,10 +1776,6 @@ public class DynamicActiveXControl : IComponent, IDisposable
         }
 
         var typedProps = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
-        int extentX = Math.Max(423, (int)Math.Round(_width * 2540.0 / 96.0));
-        int extentY = Math.Max(423, (int)Math.Round(_height * 2540.0 / 96.0));
-        typedProps["_ExtentX"] = extentX;
-        typedProps["_ExtentY"] = extentY;
 
         foreach (var kvp in _pendingProperties)
         {
@@ -1711,6 +1792,12 @@ public class DynamicActiveXControl : IComponent, IDisposable
             }
         }
 
+        // Asegurar que _ExtentX / _ExtentY reflejen las dimensiones físicas escaladas al DPI actual de Windows
+        int physInitW = Math.Max(16, (int)Math.Round(_width * GdiBackedSurface.SystemDpiX / 96.0));
+        int physInitH = Math.Max(16, (int)Math.Round(_height * GdiBackedSurface.SystemDpiY / 96.0));
+        typedProps["_ExtentX"] = Math.Max(423, (int)Math.Round(physInitW * 2540.0 / 96.0));
+        typedProps["_ExtentY"] = Math.Max(423, (int)Math.Round(physInitH * 2540.0 / 96.0));
+
         foreach (var binKvp in _pendingBinaryProperties)
         {
             typedProps[binKvp.Key] = binKvp.Value;
@@ -1724,22 +1811,11 @@ public class DynamicActiveXControl : IComponent, IDisposable
             }
         }
 
+        bool hasPersistedProps = _pendingProperties.Count > 0 || _pendingBinaryProperties.Count > 0 || _pendingObjectProperties.Count > 0;
+
         if (ocx is IPersistPropertyBag persistBag)
         {
-            if (!streamLoaded)
-            {
-                try
-                {
-                    int hrInit = persistBag.InitNew();
-                    RecordDiagnostic("IPersistPropertyBag.InitNew", hrInit);
-                }
-                catch
-                {
-                    // Ignorar si requiere Load directo
-                }
-            }
-
-            if (typedProps.Count > 0)
+            if (hasPersistedProps)
             {
                 try
                 {
@@ -1750,6 +1826,18 @@ public class DynamicActiveXControl : IComponent, IDisposable
                 catch (Exception ex)
                 {
                     RecordDiagnostic("IPersistPropertyBag.Load", ex.HResult, ex.Message);
+                }
+            }
+            else if (!streamLoaded)
+            {
+                try
+                {
+                    int hrInit = persistBag.InitNew();
+                    RecordDiagnostic("IPersistPropertyBag.InitNew", hrInit);
+                }
+                catch
+                {
+                    // Ignorar si requiere Load directo
                 }
             }
 
@@ -1783,6 +1871,7 @@ public class DynamicActiveXControl : IComponent, IDisposable
 
         if (ocx is IPersistPropertyBag persistBag)
         {
+            using var guard = new NativeDialogGuard();
             try
             {
                 var saveBag = new VbPropertyBag();
@@ -1900,15 +1989,20 @@ public class DynamicActiveXControl : IComponent, IDisposable
     {
         if (_disposed || HasInitializationError || _ocxInstance == null) return null;
 
-        int w = Math.Max(16, Math.Min(4096, widthPx));
-        int h = Math.Max(16, Math.Min(4096, heightPx));
+        int wDip = Math.Max(16, Math.Min(4096, widthPx));
+        int hDip = Math.Max(16, Math.Min(4096, heightPx));
+        double dpiX = GdiBackedSurface.SystemDpiX;
+        double dpiY = GdiBackedSurface.SystemDpiY;
+        int w = Math.Max(16, Math.Min(4096, (int)Math.Round(wDip * dpiX / 96.0)));
+        int h = Math.Max(16, Math.Min(4096, (int)Math.Round(hDip * dpiY / 96.0)));
 
         using var guard = new NativeDialogGuard();
         try
         {
-            SetBounds(w, h);
+            SetBounds(wDip, hDip);
 
             using var bmp = new Bitmap(w, h, PixelFormat.Format32bppPArgb);
+            bmp.SetResolution((float)dpiX, (float)dpiY);
             Color baseBg = ResolveBackgroundColor();
 
             using (var g = Graphics.FromImage(bmp))
@@ -1975,20 +2069,26 @@ public class DynamicActiveXControl : IComponent, IDisposable
                 return null;
             }
 
-            IntPtr hBitmap = bmp.GetHbitmap();
+            var lockRect = new Rectangle(0, 0, w, h);
+            var bmpData = bmp.LockBits(lockRect, ImageLockMode.ReadOnly, PixelFormat.Format32bppPArgb);
             try
             {
-                var source = Imaging.CreateBitmapSourceFromHBitmap(
-                    hBitmap,
-                    IntPtr.Zero,
-                    Int32Rect.Empty,
-                    BitmapSizeOptions.FromEmptyOptions());
+                var source = BitmapSource.Create(
+                    w,
+                    h,
+                    dpiX,
+                    dpiY,
+                    System.Windows.Media.PixelFormats.Pbgra32,
+                    null,
+                    bmpData.Scan0,
+                    bmpData.Stride * h,
+                    bmpData.Stride);
                 source.Freeze();
                 return source;
             }
             finally
             {
-                Ole32Interop.DeleteObject(hBitmap);
+                bmp.UnlockBits(bmpData);
             }
         }
         catch
@@ -2856,8 +2956,14 @@ public class DynamicActiveXControl : IComponent, IDisposable
         if (_disposed) return;
         _disposed = true;
 
+        using var guard = new NativeDialogGuard();
         try
         {
+            if (_ocxInstance is IOleControl oleCtrlFreeze)
+            {
+                try { oleCtrlFreeze.FreezeEvents(true); } catch { }
+            }
+
             DisconnectSinks();
 
             var releasedRcws = new HashSet<object>(ReferenceEqualityComparer.Instance);
@@ -2892,7 +2998,7 @@ public class DynamicActiveXControl : IComponent, IDisposable
                 GC.Collect();
                 GC.WaitForPendingFinalizers();
 
-                // Teardown estricto OLE: UIDeactivate -> InPlaceDeactivate -> Close(OLECLOSE_NOSAVE) -> SetClientSite(null) -> ReleaseComObject
+                // Teardown estricto OLE: UIDeactivate -> InPlaceDeactivate -> Close(OLECLOSE_NOSAVE) -> SetClientSite(null) -> FinalReleaseComObject
                 if (_ocxInstance is IOleInPlaceObject inPlace)
                 {
                     try { inPlace.UIDeactivate(); } catch { }
@@ -2905,7 +3011,7 @@ public class DynamicActiveXControl : IComponent, IDisposable
                 }
                 if (Marshal.IsComObject(_ocxInstance))
                 {
-                    try { Marshal.ReleaseComObject(_ocxInstance); } catch { }
+                    try { Marshal.FinalReleaseComObject(_ocxInstance); } catch { }
                     ActiveXResourceMonitor.TrackComObjectReleased();
                 }
                 _ocxInstance = null;

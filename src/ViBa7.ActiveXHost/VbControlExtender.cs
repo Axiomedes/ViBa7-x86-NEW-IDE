@@ -147,11 +147,22 @@ public sealed class VbControlExtender : IDisposable
 
     public short DragMode { get; set; }
 
+    private object? _parent;
+    private object? _container;
+
     public object? Object => _control.GetActiveXObject();
 
-    public object? Parent { get; set; }
+    public object? Parent
+    {
+        get => _parent ?? _control.ContainerObject;
+        set => _parent = value;
+    }
 
-    public object? Container { get; set; }
+    public object? Container
+    {
+        get => _container ?? _control.ContainerObject;
+        set => _container = value;
+    }
 
     public void Move(float left, object? top = null, object? width = null, object? height = null)
     {
