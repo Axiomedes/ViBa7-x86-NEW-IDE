@@ -138,12 +138,19 @@
 
                         <!-- 2. Área cliente del Formulario con rejilla de puntos y controles -->
                         <Border Grid.Row="2" x:Name="FormClientArea" Background="#F0F0F0">
-                            <local:DesignGridCanvas x:Name="GridCanvas" Width="312" Height="213"
-                                                    Focusable="True"
-                                                    MouseLeftButtonDown="GridCanvas_MouseLeftButtonDown"
-                                                    MouseMove="GridCanvas_MouseMove"
-                                                    MouseLeftButtonUp="GridCanvas_MouseLeftButtonUp"
-                                                    KeyDown="GridCanvas_KeyDown">
+                            <Grid ClipToBounds="True">
+                                <Image x:Name="ImgFormBackgroundPicture"
+                                       HorizontalAlignment="Left"
+                                       VerticalAlignment="Top"
+                                       Stretch="None"
+                                       IsHitTestVisible="False"
+                                       Visibility="Collapsed"/>
+                                <local:DesignGridCanvas x:Name="GridCanvas" Width="312" Height="213"
+                                                        Focusable="True"
+                                                        MouseLeftButtonDown="GridCanvas_MouseLeftButtonDown"
+                                                        MouseMove="GridCanvas_MouseMove"
+                                                        MouseLeftButtonUp="GridCanvas_MouseLeftButtonUp"
+                                                        KeyDown="GridCanvas_KeyDown">
                                 <!-- Rectángulo de selección por área (Rubber-band marquee) -->
                                 <Rectangle x:Name="MarqueeRectangle"
                                            Stroke="#0078D7" StrokeThickness="1"
@@ -156,7 +163,8 @@
                                 <!-- Marco con 8 tiradores de dimensionamiento (Sizing Handles) -->
                                 <local:DesignerSelectionFrame x:Name="SelectionFrame"
                                                                Panel.ZIndex="999"/>
-                            </local:DesignGridCanvas>
+                                </local:DesignGridCanvas>
+                            </Grid>
                         </Border>
                     </Grid>
                 </Border>

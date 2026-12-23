@@ -4,8 +4,8 @@
 [![Build & Test](https://img.shields.io/badge/.NET-10.0%20LTS-512BD4?logo=dotnet)](https://dotnet.microsoft.com/)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20x86%20(WOW64)-0078D6?logo=windows)](https://microsoft.com)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
-[![Tests](https://img.shields.io/badge/Tests-370%20Passing-success.svg)](tests/ViBa7.Tests)
-[![Version](https://img.shields.io/badge/Version-00.001.0638-informational.svg)](src/ViBa7.IDE/AppVersion.cs)
+[![Tests](https://img.shields.io/badge/Tests-387%20Passing-success.svg)](tests/ViBa7.Tests)
+[![Version](https://img.shields.io/badge/Version-00.001.0644-informational.svg)](src/ViBa7.IDE/AppVersion.cs)
 [![Architecture](https://img.shields.io/badge/Architecture-Dual%20Toolchain%20(x32%20%7C%20x64)-orange.svg)](docs/TOOLCHAIN_SPEC.md)
 
 <img width="800" height="600" alt="{63E68446-0F25-41F4-B23F-D057198AFB24}" src="https://github.com/user-attachments/assets/fb8d8b25-379c-426b-8690-f5a528af5f5a" />
@@ -18,12 +18,12 @@
 
 **ViBa7 IDE** es un entorno de desarrollo integrado (IDE) y diseñador visual moderno desarrollado en **C# y WPF sobre .NET 10 LTS**, ejecutándose como un proceso nativo en **32 bits (Win-x86)** con soporte de **4 GB de memoria virtual (`LARGEADDRESSAWARE`)**. 
 
-Su misión central es proporcionar **100% de retrocompatibilidad en diseño y codificación con Microsoft Visual Basic 6.0 SP6**, permitiendo abrir, diseñar, editar, depurar y compilar proyectos clásicos (`.vbp`, `.vbg`, `.frm`, `.ctl`, `.pag`, `.bas`, `.cls`) sin alterar formatos, saltos de línea ni páginas de códigos ANSI.
+Su misión central es proporcionar **alta retrocompatibilidad en diseño y codificación con Microsoft Visual Basic 6.0 SP6**, permitiendo abrir, diseñar, editar, depurar y compilar proyectos clásicos (`.vbp`, `.vbg`, `.frm`, `.ctl`, `.pag`, `.bas`, `.cls`) sin alterar formatos, saltos de línea ni páginas de códigos ANSI.
 
-### Estrategia de Compilación Bifurcada (Dual Toolchain)
-El IDE desacopla por completo la interfaz del proceso de generación de código máquina, adoptando el estándar formal [TOOLCHAIN_SPEC.md](docs/TOOLCHAIN_SPEC.md):
-1. **Compilador x32 (`vbc32.exe`)**: Desarrollo independiente para generar binarios PE32 nativos 100% compatibles con VB6 SP6 enlazados directamente a `msvbvm60.dll`.
-2. **Compilador x64 (`vbc64.exe`)**: Desarrollo independiente para compilar proyectos nuevos creados desde cero en ViBa7 a ejecutables nativos de 64 bits (PE64), con soporte para tipos extendidos (`LongPtr`, `LongLong`, `PtrSafe`, `#If Win64`).
+### Estrategia de Compilación Dual Incluida (`Tools\vb7c.exe v0.2.0`)
+El IDE incluye el compilador nativo dual-target **`Tools\vb7c.exe` (v0.2.0)** basado en LLVM/Clang, accesible desde los menús **Archivo** y **Proyecto** con ventana de opciones, consola de progreso en tiempo real, detección de arquitectura PE de OCX e icono estándar ViBa7 embebido:
+1. **Compilación x64 (`win64` / PE32+)**: Genera ejecutables GUI/Consola, DLL y OCX nativos de 64 bits con soporte para `LongPtr`, `LongLong`, `PtrSafe` y `#If Win64`.
+2. **Compilación x32 (`win32` / PE32)**: Genera binarios nativos PE32 de 32 bits desde el mismo pipeline LLVM y runtime Win32.
 
 ---
 
@@ -168,18 +168,17 @@ El IDE desacopla por completo la interfaz del proceso de generación de código 
 
 ---
 
-### 📦 Arquitectura de Compilación: Toolchain Satélite x32 y x64
-Conforme a [docs/TOOLCHAIN_SPEC.md](docs/TOOLCHAIN_SPEC.md), el IDE interactúa con compiladores satélites independientes mediante CLI y diagnósticos estructurados en JSON:
-* **Compilador x32 (`vbc32.exe`)**:
-  * Salida: PE32 (i386) nativo.
-  * Runtime: Enlace canónico a `msvbvm60.dll!ThunRTMain`.
-  * Estructuras: Grafo binario oficial `VB5!` (`VBHeader`, `ProjInfo`, `ObjectTable`).
-  * 100% de compatibilidad binaria para ejecutar en cualquier Windows (desde Windows 98 hasta Windows 11).
-* **Compilador x64 (`vbc64.exe`)**:
-  * Salida: PE64 (x86-64 / AMD64) nativo.
-  * Runtime: Enlace a `vbrunt64.dll` (Modern VB64 Runtime).
-  * Sintaxis extendida: Tipos `LongPtr`, `LongLong` (entero 64 bits con sufijo `^`), `Declare PtrSafe Sub...`, `#If Win64 Then`.
-  * Diseñado para proyectos nuevos creados desde cero que requieren superar el límite de 4 GB de memoria.
+### 📦 Compilador Nativo Incluido (`Tools\vb7c.exe v0.2.0`) y Estado de Avance
+El IDE se distribuye junto con **`Tools\vb7c.exe` (v0.2.0)**, integrado en los menús **Archivo** y **Proyecto** (compilación `x64`, `x32`, `Ambos` y verificación `vb7c check`):
+
+| Destino / Escenario | Avance estimado | Estado actual |
+| --- | :---: | --- |
+| **x64 (`win64` / PE32+)** — Proyectos nuevos ViBa7 | **~78%** | EXE GUI/Consola, DLL y OCX nativos; tipos VBA7 (`LongPtr`, `LongLong`, `PtrSafe`, `#If Win64`); formularios Win32 con layout exacto en twips, fuentes, colores, contenedores `Frame`/`PictureBox`, `Line`/`Shape`, arreglos de controles, imágenes `.frx` vía WIC (BMP/PNG/JPG/GIF/ICO/WebP), botones gráficos e icono estándar ViBa7. Pendiente: controles secundarios (`Image`/`Drive`/`Dir`/`FileListBox`), `Printer`, eventos avanzados de ratón/teclado y COM late-binding completo. |
+| **x64 (`win64` / PE32+)** — Proyectos heredados de VB6 | **~30%** | Lógica pura y formularios simples con controles intrínsecos y APIs adaptadas a `PtrSafe`/`LongPtr`. Windows x64 no puede cargar controles ActiveX/OCX de 32 bits en proceso; el IDE y `vb7c` detectan y advierten con `[VB7C_OCX_001]`. |
+| **x32 (`win32` / PE32)** — Proyectos nuevos ViBa7 | **~75%** | EXE GUI/Consola, DLL y OCX PE32 nativos con el mismo motor LLVM y runtime Win32 que x64 (layout exacto en twips, fuentes, colores, imágenes `.frx` vía WIC, arreglos de controles e icono estándar ViBa7). Pendiente: controles secundarios, `Printer`, eventos extendidos y cobertura adicional Win32. |
+| **x32 (`win32` / PE32)** — Proyectos heredados de VB6 | **~35%** | Soporta módulos clásicos, UDTs, `Declare` Win32, formularios con controles intrínsecos y `.frx`. Aún no aloja controles ActiveX/OCX de terceros en el binario compilado ni realiza enlace binario directo a `msvbvm60.dll`. |
+
+> **Nota**: Ningún destino se considera al 100% todavía; el compilador está en desarrollo activo junto con el IDE. Consulta también [docs/TOOLCHAIN_SPEC.md](docs/TOOLCHAIN_SPEC.md) para el contrato CLI/JSON.
 
 ---
 
@@ -188,11 +187,13 @@ Conforme a [docs/TOOLCHAIN_SPEC.md](docs/TOOLCHAIN_SPEC.md), el IDE interactúa 
 ```text
 ViBa7-x86.slnx
 ├── src/
-│   ├── ViBa7.IDE/             # Aplicación WPF x86 (Shell, Diseñador, Editor, Diálogos)
+│   ├── ViBa7.IDE/             # Aplicación WPF x86 (Shell, Diseñador, CodeMap, Explorador mejorado, Tools\vb7c.exe)
 │   ├── ViBa7.ActiveXHost/     # Anfitrión COM/OLE In-Place x86 para controles ActiveX (.OCX)
-│   └── ViBa7.ProjectModel/    # Biblioteca de dominio (Parser .vbp, TypeLib, Persistencia, IntelliSense)
+│   └── ViBa7.ProjectModel/    # Biblioteca de dominio (Parser .vbp, TypeLib, Persistencia, IntelliSense, Vb7cCompilerService)
+├── scripts/
+│   └── Build-Test.ps1         # Compilación y sincronización verificada SHA-256 hacia TEST\
 ├── tests/
-│   └── ViBa7.Tests/           # Suite automatizada xUnit (370 pruebas en verde)
+│   └── ViBa7.Tests/           # Suite automatizada xUnit (387 pruebas en verde)
 ├── LIBRARY VB6/               # Base de conocimiento condensada e indexada (VB6 / COM / Win32 / msvbvm60)
 │   ├── VB6_LIBRARY_INDEX.md             # Índice maestro de ingeniería y referencia cruzada
 │   ├── VB6_LIBRARY_DATABASE.json        # Base de datos estructurada de capítulos y tópicos
@@ -219,7 +220,7 @@ dotnet build ViBa7-x86.slnx
 ```
 
 ### 2. Ejecutar la Suite de Pruebas Automatizadas
-El proyecto cuenta con **370 pruebas automatizadas** que validan la preservación de archivos, el parser `.vbp`/`.frm`, el motor de UserControls, el anfitrión ActiveX (`ViBa7.ActiveXHost`), la extracción de TypeLibs y la sincronización HiMetric:
+El proyecto cuenta con **387 pruebas automatizadas** que validan la preservación de archivos, el parser `.vbp`/`.frm`, recursos `.frx` e imágenes de formulario, la integración con `vb7c`, el motor de UserControls, el anfitrión ActiveX (`ViBa7.ActiveXHost`), la extracción de TypeLibs y la sincronización HiMetric:
 ```bash
 dotnet test ViBa7-x86.slnx
 ```

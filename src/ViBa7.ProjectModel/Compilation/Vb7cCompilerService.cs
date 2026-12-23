@@ -6,6 +6,8 @@ using System.Linq;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using ViBa7.ProjectModel.ActiveX;
+using ViBa7.ProjectModel.Vbp;
 
 namespace ViBa7.ProjectModel.Compilation;
 
@@ -39,6 +41,26 @@ public enum Vb7cOptimizationLevel
     Speed,
     Size
 }
+
+/// <summary>
+/// Arquitectura de máquina leída de la cabecera PE de un binario Windows (.exe, .dll, .ocx).
+/// </summary>
+public enum PeMachineArchitecture
+{
+    Unknown,
+    X86,
+    X64
+}
+
+/// <summary>
+/// Resultado de analizar compatibilidad de componentes ActiveX/OCX de un proyecto con el destino de compilación vb7c.
+/// </summary>
+public sealed record OcxCompatibilityReport(
+    bool HasExternalOcx,
+    bool HasX86OcxOnWin64,
+    IReadOnlyList<string> DetectedOcxEntries,
+    string Title,
+    string Message);
 
 /// <summary>
 /// Nivel de severidad de una línea de salida emitida por vb7c.exe.
@@ -139,6 +161,122 @@ public sealed class Vb7cCompilerService
         }
 
         return null;
+    }
+
+    /// <summary>
+    /// Lee la cabecera PE de un binario (.exe, .dll, .ocx) para identificar si es x86 (0x014C) o x64 (0x8664).
+    /// </summary>
+    public static PeMachineArchitecture DetectPeArchitecture(string? filePath)
+    {
+        if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
+            return PeMachineArchitecture.Unknown;
+
+        try
+        {
+            using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            if (fs.Length < 0x40)
+                return PeMachineArchitecture.Unknown;
+
+            using var br = new BinaryReader(fs);
+            ushort mz = br.ReadUInt16();
+            if (mz != 0x5A4D) // "MZ"
+                return PeMachineArchitecture.Unknown;
+
+            fs.Seek(0x3C, SeekOrigin.Begin);
+            int peOffset = br.ReadInt32();
+            if (peOffset < 0 || peOffset + 6 > fs.Length)
+                return PeMachineArchitecture.Unknown;
+
+            fs.Seek(peOffset, SeekOrigin.Begin);
+            uint peSig = br.ReadUInt32();
+            if (peSig != 0x00004550) // "PE\0\0"
+                return PeMachineArchitecture.Unknown;
+
+            ushort machine = br.ReadUInt16();
+            return machine switch
+            {
+                0x014C => PeMachineArchitecture.X86,
+                0x8664 => PeMachineArchitecture.X64,
+                _ => PeMachineArchitecture.Unknown
+            };
+        }
+        catch
+        {
+            return PeMachineArchitecture.Unknown;
+        }
+    }
+
+    /// <summary>
+    /// Analiza los componentes ActiveX/OCX referenciados por un proyecto y construye una advertencia clara
+    /// según la arquitectura objetivo elegida para vb7c.
+    /// </summary>
+    public static OcxCompatibilityReport AnalyzeProjectOcxCompatibility(VB6Project project, Vb7cTargetArchitecture target)
+    {
+        if (project == null)
+        {
+            return new OcxCompatibilityReport(false, false, Array.Empty<string>(), string.Empty, string.Empty);
+        }
+
+        var ocxItems = project.ActiveXControls.ToList();
+        if (ocxItems.Count == 0)
+        {
+            return new OcxCompatibilityReport(false, false, Array.Empty<string>(), string.Empty, string.Empty);
+        }
+
+        var entries = new List<string>(ocxItems.Count);
+        bool hasX86OrClassicUnknown = false;
+
+        foreach (var item in ocxItems)
+        {
+            string? resolvedPath = !string.IsNullOrWhiteSpace(item.AbsolutePath) && File.Exists(item.AbsolutePath)
+                ? item.AbsolutePath
+                : null;
+
+            if (resolvedPath == null && OperatingSystem.IsWindows())
+            {
+                resolvedPath = OcxTypeLibReader.ResolveOcxPath(item.RelativePath, project.ProjectDirectory, item.Guid);
+            }
+
+            var arch = DetectPeArchitecture(resolvedPath);
+            string fileName = !string.IsNullOrWhiteSpace(item.RelativePath)
+                ? Path.GetFileName(item.RelativePath)
+                : (!string.IsNullOrWhiteSpace(item.Name) ? item.Name : "OCX");
+
+            string archLabel = arch switch
+            {
+                PeMachineArchitecture.X86 => "x86 (32-bit)",
+                PeMachineArchitecture.X64 => "x64 (64-bit)",
+                _ => "arquitectura desconocida"
+            };
+
+            if (arch is PeMachineArchitecture.X86 or PeMachineArchitecture.Unknown)
+            {
+                hasX86OrClassicUnknown = true;
+            }
+
+            entries.Add($"{fileName} [{archLabel}]");
+        }
+
+        bool targetsWin64 = target is Vb7cTargetArchitecture.Win64 or Vb7cTargetArchitecture.Both;
+        bool hasX86OnWin64 = targetsWin64 && hasX86OrClassicUnknown;
+        string summaryList = string.Join(", ", entries);
+
+        if (hasX86OnWin64)
+        {
+            return new OcxCompatibilityReport(
+                HasExternalOcx: true,
+                HasX86OcxOnWin64: true,
+                DetectedOcxEntries: entries,
+                Title: "Incompatibilidad ActiveX/OCX con destino x64 (PE32+)",
+                Message: $"Este proyecto referencia componente(s) OCX de terceros: {summaryList}. Windows no permite cargar controles OCX de 32 bits dentro de un ejecutable nativo de 64 bits (se requiere un OCX nativo x64 o compilar a win32). Además, el hosting ActiveX/OCX en vb7c v0.2.0 está planificado para Track B (Hitos B2/B3), por lo que la compilación reportará [VB7C_OCX_001] si un formulario contiene instancias OCX.");
+        }
+
+        return new OcxCompatibilityReport(
+            HasExternalOcx: true,
+            HasX86OcxOnWin64: false,
+            DetectedOcxEntries: entries,
+            Title: "Proyecto con componentes ActiveX/OCX externos",
+            Message: $"Este proyecto referencia: {summaryList}. vb7c v0.2.0 compila actualmente controles intrínsecos Win32 y UserControls del proyecto (Track A). El hosting de controles ActiveX/OCX de terceros está planificado para Track B (Hitos B2/B3); si algún formulario usa instancias OCX, vb7c reportará [VB7C_OCX_001].");
     }
 
     /// <summary>

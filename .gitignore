@@ -14,6 +14,7 @@
 [Rr]elease/
 [Rr]eleases/
 publish/
+TEST/
 dist/
 x64/
 x86/

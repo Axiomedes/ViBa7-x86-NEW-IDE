@@ -140,6 +140,22 @@
                 <MenuItem Header="_Componentes..." InputGestureText="Ctrl+T" Click="MenuComponents_Click"/>
                 <Separator x:Name="SepGroupOptions" Visibility="Collapsed"/>
                 <MenuItem x:Name="MenuSetStartupProject" Header="_Establecer como Proyecto Principal (Inicio)..." Click="MenuSetStartupProject_Click" Visibility="Collapsed"/>
+                <Separator/>
+                <MenuItem x:Name="MenuProjectMakeExe" Header="Generar _Ejecutable..." InputGestureText="Ctrl+Shift+B" Click="MenuMakeExe_Click" IsEnabled="False">
+                    <MenuItem.Icon>
+                        <Image Source="{StaticResource Icon_MakeExe}" Width="16" Height="16"/>
+                    </MenuItem.Icon>
+                </MenuItem>
+                <MenuItem x:Name="MenuProjectCompileSubmenu" Header="Compilar con _ViBa7 (vb7c)" IsEnabled="False">
+                    <MenuItem.Icon>
+                        <Image Source="{StaticResource Icon_MakeExe}" Width="16" Height="16"/>
+                    </MenuItem.Icon>
+                    <MenuItem Header="Compilar para _x64 (win64 / PE32+)..." Click="MenuCompileWin64_Click"/>
+                    <MenuItem Header="Compilar para _x32 (win32 / PE32)..." Click="MenuCompileWin32_Click"/>
+                    <MenuItem Header="Compilar _Ambos (x32 + x64)..." Click="MenuCompileBoth_Click"/>
+                    <Separator/>
+                    <MenuItem Header="_Verificar sintaxis y tipos (vb7c check)..." Click="MenuCheckSyntax_Click"/>
+                </MenuItem>
             </MenuItem>
             <MenuItem Header="_Ejecutar">
                 <MenuItem x:Name="MenuRunStart" Header="_Iniciar" InputGestureText="F5" Click="MenuRunStart_Click">

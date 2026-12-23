@@ -646,6 +646,10 @@ public static class DesignerPropertyFactory
                     if (int.TryParse(val, out int w) && w > 0)
                     {
                         form.ClientWidth = w;
+                        if (form.ScaleMode is null or 1 && form.ScaleWidth.HasValue)
+                        {
+                            form.ScaleWidth = w;
+                        }
                         onModelChanged();
                         return true;
                     }
@@ -665,6 +669,10 @@ public static class DesignerPropertyFactory
                     if (int.TryParse(val, out int h) && h > 0)
                     {
                         form.ClientHeight = h;
+                        if (form.ScaleMode is null or 1 && form.ScaleHeight.HasValue)
+                        {
+                            form.ScaleHeight = h;
+                        }
                         onModelChanged();
                         return true;
                     }

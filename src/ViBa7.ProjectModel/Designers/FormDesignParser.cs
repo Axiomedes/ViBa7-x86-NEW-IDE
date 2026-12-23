@@ -653,7 +653,7 @@ public static class FormDesignParser
                                    cleanVal.Equals("True", StringComparison.OrdinalIgnoreCase);
                 break;
             case "PICTURE":
-                model.Picture = cleanVal;
+                model.Picture = (cleanVal.StartsWith('(') && cleanVal.EndsWith(')')) ? null : cleanVal;
                 break;
             case "TOOLBOXBITMAP":
                 model.ToolboxBitmap = cleanVal;
@@ -779,7 +779,7 @@ public static class FormDesignParser
                 if (int.TryParse(cleanVal, out int sb)) ctrl.ScrollBars = sb;
                 break;
             case "PICTURE":
-                ctrl.Picture = cleanVal;
+                ctrl.Picture = (cleanVal.StartsWith('(') && cleanVal.EndsWith(')')) ? null : cleanVal;
                 break;
             case "DOWNPICTURE":
                 ctrl.DownPicture = cleanVal;

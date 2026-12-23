@@ -144,11 +144,8 @@ public partial class FormDesignSurface : UserControl
         GridCanvas.Width = model.ClientWidthPixels;
         GridCanvas.Height = model.ClientHeightPixels;
 
-        // Configurar color de fondo del formulario
-        FormClientArea.Background = VbColorHelper.ToBrush(
-            model.BackColorHex,
-            new SolidColorBrush(Color.FromRgb(240, 240, 240))
-        );
+        // Configurar color e imagen de fondo del formulario
+        ApplyFormBackground(model);
 
         UpdateDimensionText();
         RebuildMenuBar();
@@ -1643,6 +1640,26 @@ public partial class FormDesignSurface : UserControl
         }
     }
 
+    private void ApplyFormBackground(FormDesignModel model)
+    {
+        FormClientArea.Background = VbColorHelper.ToBrush(
+            model.BackColorHex,
+            new SolidColorBrush(Color.FromRgb(240, 240, 240))
+        );
+
+        if (!model.IsUserControl && model.PictureData is { Length: > 0 })
+        {
+            var bmp = VbImageHelper.LoadBitmapFromBytes(model.PictureData);
+            ImgFormBackgroundPicture.Source = bmp;
+            ImgFormBackgroundPicture.Visibility = bmp != null ? Visibility.Visible : Visibility.Collapsed;
+        }
+        else
+        {
+            ImgFormBackgroundPicture.Source = null;
+            ImgFormBackgroundPicture.Visibility = Visibility.Collapsed;
+        }
+    }
+
     /// <summary>
     /// Actualiza la representación visual de los controles y del formulario tras cambios en la Ventana de Propiedades.
     /// Si hay un único control seleccionado, actualiza solo ese elemento visual in-situ para evitar parpadeos (flicker).
@@ -1657,10 +1674,7 @@ public partial class FormDesignSurface : UserControl
         GridCanvas.Width = CurrentModel.ClientWidthPixels;
         GridCanvas.Height = CurrentModel.ClientHeightPixels;
 
-        FormClientArea.Background = VbColorHelper.ToBrush(
-            CurrentModel.BackColorHex,
-            new SolidColorBrush(Color.FromRgb(240, 240, 240))
-        );
+        ApplyFormBackground(CurrentModel);
 
         UpdateDimensionText();
         RebuildMenuBar();

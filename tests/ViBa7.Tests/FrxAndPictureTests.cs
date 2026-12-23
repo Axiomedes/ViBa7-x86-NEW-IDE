@@ -379,5 +379,101 @@ End
             if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
         }
     }
+
+    [Fact]
+    public void FormDesignSerializer_OmitsPlaceholderPicture_SyncsTwipsScale_AndOmitsTextBoxCaption()
+    {
+        var model = new FormDesignModel
+        {
+            Name = "Form1",
+            Caption = "Form1",
+            ClientWidth = 9840,
+            ClientHeight = 5280,
+            ScaleMode = 1,
+            ScaleWidth = 6800,
+            ScaleHeight = 4500,
+            Picture = "(PNG)"
+        };
+        model.Children.Add(new FormDesignerControl
+        {
+            TypeName = "VB.TextBox",
+            Name = "Text1",
+            Caption = " 270",
+            Text = " 270",
+            Left = 240,
+            Top = 480,
+            Width = 1800,
+            Height = 360
+        });
+        model.Children.Add(new FormDesignerControl
+        {
+            TypeName = "VB.PictureBox",
+            Name = "Picture1",
+            Picture = "\"Form1.frx\":0000",
+            Left = 240,
+            Top = 1000,
+            Width = 1800,
+            Height = 1800
+        });
+
+        string serialized = FormDesignSerializer.Serialize(model);
+
+        Assert.DoesNotContain("\"(PNG)\"", serialized);
+        Assert.Contains("ScaleWidth      =   9840", serialized);
+        Assert.Contains("ScaleHeight     =   5280", serialized);
+        Assert.Contains("Picture         =   \"Form1.frx\":0000", serialized);
+
+        // TextBox must serialize Text but not Caption
+        int tbStart = serialized.IndexOf("Begin VB.TextBox Text1", StringComparison.Ordinal);
+        Assert.True(tbStart >= 0);
+        int tbEnd = serialized.IndexOf("End", tbStart, StringComparison.Ordinal);
+        string tbBlock = serialized.Substring(tbStart, tbEnd - tbStart);
+        Assert.Contains("Text", tbBlock);
+        Assert.DoesNotContain("Caption", tbBlock);
+    }
+
+    [Fact]
+    public void FormDesignParser_StripsPlaceholderPicture_AndEnsureFrxPersistsFormPictureData()
+    {
+        string frmText =
+            "VERSION 5.00\r\n" +
+            "Begin VB.Form Form1 \r\n" +
+            "   ClientHeight    =   3600\r\n" +
+            "   ClientWidth     =   4800\r\n" +
+            "   Picture         =   \"(PNG)\"\r\n" +
+            "   Begin VB.PictureBox Picture1 \r\n" +
+            "      Picture         =   \"(WebP)\"\r\n" +
+            "      Height          =   1200\r\n" +
+            "      Left            =   120\r\n" +
+            "      Top             =   120\r\n" +
+            "      Width           =   1200\r\n" +
+            "   End\r\n" +
+            "End\r\n";
+
+        var parsed = FormDesignParser.Parse(frmText);
+        Assert.Null(parsed.Picture);
+        Assert.Null(parsed.FindControl("Picture1")?.Picture);
+
+        string tempDir = Path.Combine(Path.GetTempPath(), $"vb7_formpic_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            string frmPath = Path.Combine(tempDir, "Form1.frm");
+            byte[] pngBytes = new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x01, 0x02 };
+            parsed.PictureData = pngBytes;
+
+            FrxResourceFile.EnsureFrxResourcesSaved(parsed, frmPath);
+            Assert.NotNull(parsed.Picture);
+            Assert.StartsWith("\"Form1.frx\":", parsed.Picture);
+            Assert.True(File.Exists(Path.Combine(tempDir, "Form1.frx")));
+
+            string serialized = FormDesignSerializer.Serialize(parsed);
+            Assert.Contains($"Picture         =   {parsed.Picture}", serialized);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+        }
+    }
 }
 

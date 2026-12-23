@@ -311,6 +311,26 @@ public partial class LiveFormWindow : Window
             return;
         }
 
+        // 4.5 Imagen de fondo del formulario (Form.Picture)
+        if (_model.PictureData is { Length: > 0 })
+        {
+            var bgBmp = VbImageHelper.LoadBitmapFromBytes(_model.PictureData);
+            if (bgBmp != null)
+            {
+                var bgImg = new Image
+                {
+                    Source = bgBmp,
+                    Stretch = Stretch.None,
+                    IsHitTestVisible = false,
+                    SnapsToDevicePixels = true
+                };
+                Canvas.SetLeft(bgImg, 0);
+                Canvas.SetTop(bgImg, 0);
+                Panel.SetZIndex(bgImg, -1);
+                FormCanvas.Children.Add(bgImg);
+            }
+        }
+
         // 5. Construir controles jerárquicamente a partir de los controles de primer nivel
         foreach (var ctrl in _model.Children)
         {

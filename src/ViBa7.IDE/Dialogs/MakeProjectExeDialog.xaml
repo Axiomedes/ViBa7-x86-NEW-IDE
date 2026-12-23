@@ -49,6 +49,14 @@
                             </StackPanel>
                         </Border>
 
+                        <!-- Aviso de compatibilidad ActiveX/OCX -->
+                        <Border x:Name="BorderOcxWarning" Visibility="Collapsed" Background="#FFF8E1" BorderBrush="#B06000" BorderThickness="1" CornerRadius="4" Padding="10,8" Margin="0,0,0,12">
+                            <StackPanel>
+                                <TextBlock x:Name="TxtOcxWarningTitle" FontWeight="SemiBold" FontSize="11.5" Foreground="#B06000" Margin="0,0,0,2"/>
+                                <TextBlock x:Name="TxtOcxWarningBody" FontSize="10.5" Foreground="#444444" TextWrapping="Wrap"/>
+                            </StackPanel>
+                        </Border>
+
                         <!-- Tipo de binario y Optimización -->
                         <Grid Margin="0,0,0,12">
                             <Grid.ColumnDefinitions>

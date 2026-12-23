@@ -2840,19 +2840,49 @@ public partial class MainWindow : Window
         {
             string name = !string.IsNullOrWhiteSpace(projToBuild.Name) ? projToBuild.Name : "Proyecto1";
             string roleSuffix = _currentProjectGroup != null && _currentProjectGroup.IsPrimaryProject(projToBuild) ? " (Principal)" : "";
-            MenuMakeExe.Header = $"Generar _{name}.exe{roleSuffix}...";
+            string header = $"Generar _{name}.exe{roleSuffix}...";
+            MenuMakeExe.Header = header;
             MenuMakeExe.IsEnabled = true;
+            if (MenuProjectMakeExe != null)
+            {
+                MenuProjectMakeExe.Header = header;
+                MenuProjectMakeExe.IsEnabled = true;
+            }
+            if (MenuProjectCompileSubmenu != null) MenuProjectCompileSubmenu.IsEnabled = true;
             if (BtnToolbarMakeExe != null) BtnToolbarMakeExe.IsEnabled = true;
         }
         else
         {
             MenuMakeExe.Header = "Generar _Ejecutable...";
             MenuMakeExe.IsEnabled = false;
+            if (MenuProjectMakeExe != null)
+            {
+                MenuProjectMakeExe.Header = "Generar _Ejecutable...";
+                MenuProjectMakeExe.IsEnabled = false;
+            }
+            if (MenuProjectCompileSubmenu != null) MenuProjectCompileSubmenu.IsEnabled = false;
             if (BtnToolbarMakeExe != null) BtnToolbarMakeExe.IsEnabled = false;
         }
     }
 
     private void MenuMakeExe_Click(object sender, RoutedEventArgs e)
+        => OpenMakeProjectExeDialog();
+
+    private void MenuCompileWin64_Click(object sender, RoutedEventArgs e)
+        => OpenMakeProjectExeDialog(ProjectModel.Compilation.Vb7cTargetArchitecture.Win64);
+
+    private void MenuCompileWin32_Click(object sender, RoutedEventArgs e)
+        => OpenMakeProjectExeDialog(ProjectModel.Compilation.Vb7cTargetArchitecture.Win32);
+
+    private void MenuCompileBoth_Click(object sender, RoutedEventArgs e)
+        => OpenMakeProjectExeDialog(ProjectModel.Compilation.Vb7cTargetArchitecture.Both);
+
+    private void MenuCheckSyntax_Click(object sender, RoutedEventArgs e)
+        => OpenMakeProjectExeDialog(null, checkOnly: true);
+
+    private void OpenMakeProjectExeDialog(
+        ProjectModel.Compilation.Vb7cTargetArchitecture? initialTarget = null,
+        bool checkOnly = false)
     {
         var targetProject = _currentProjectGroup?.PrimaryProject ?? _currentProject;
         if (targetProject == null)
@@ -2877,7 +2907,7 @@ public partial class MainWindow : Window
             }
         }
 
-        var dlg = new MakeProjectExeDialog(targetProject)
+        var dlg = new MakeProjectExeDialog(targetProject, initialTarget, checkOnly)
         {
             Owner = this
         };

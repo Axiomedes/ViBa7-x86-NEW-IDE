@@ -92,20 +92,32 @@ public class VB6Project
 
     public string CompanyName
     {
-        get => Settings.TryGetValue("CompanyName", out var v) ? v : string.Empty;
-        set => Settings["CompanyName"] = value;
+        get => Settings.TryGetValue("VersionCompanyName", out var v) ? v : (Settings.TryGetValue("CompanyName", out var v2) ? v2 : string.Empty);
+        set
+        {
+            Settings["VersionCompanyName"] = value;
+            Settings["CompanyName"] = value;
+        }
     }
 
     public string FileDescription
     {
-        get => Settings.TryGetValue("FileDescription", out var v) ? v : Title;
-        set => Settings["FileDescription"] = value;
+        get => Settings.TryGetValue("VersionFileDescription", out var v) ? v : (Settings.TryGetValue("FileDescription", out var v2) ? v2 : Title);
+        set
+        {
+            Settings["VersionFileDescription"] = value;
+            Settings["FileDescription"] = value;
+        }
     }
 
     public string LegalCopyright
     {
-        get => Settings.TryGetValue("LegalCopyright", out var v) ? v : string.Empty;
-        set => Settings["LegalCopyright"] = value;
+        get => Settings.TryGetValue("VersionLegalCopyright", out var v) ? v : (Settings.TryGetValue("LegalCopyright", out var v2) ? v2 : string.Empty);
+        set
+        {
+            Settings["VersionLegalCopyright"] = value;
+            Settings["LegalCopyright"] = value;
+        }
     }
 
     /// <summary>
@@ -470,6 +482,63 @@ public class VB6Project
             {
                 lines.Add(newLine);
             }
+
+            RawLines.Clear();
+            RawLines.AddRange(lines);
+            File.WriteAllLines(ProjectFilePath, lines, enc);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Persiste los metadatos de versión, título y nombre de salida en el archivo .vbp en disco (Windows-1252).
+    /// </summary>
+    public bool SaveMetadataToVbpFile()
+    {
+        if (string.IsNullOrWhiteSpace(ProjectFilePath) || !File.Exists(ProjectFilePath))
+        {
+            return false;
+        }
+
+        try
+        {
+            var enc = System.Text.Encoding.GetEncoding(1252);
+            var lines = File.ReadAllLines(ProjectFilePath, enc).ToList();
+
+            static void UpsertKey(List<string> targetLines, string key, string formattedValue, bool appendIfMissing)
+            {
+                string prefix = key + "=";
+                for (int i = 0; i < targetLines.Count; i++)
+                {
+                    if (targetLines[i].TrimStart().StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                    {
+                        targetLines[i] = $"{key}={formattedValue}";
+                        return;
+                    }
+                }
+
+                if (appendIfMissing)
+                {
+                    targetLines.Add($"{key}={formattedValue}");
+                }
+            }
+
+            UpsertKey(lines, "Title", $"\"{Title}\"", appendIfMissing: !string.IsNullOrWhiteSpace(Title));
+            if (!string.IsNullOrWhiteSpace(ExeName32))
+            {
+                UpsertKey(lines, "ExeName32", $"\"{ExeName32}\"", appendIfMissing: true);
+            }
+            UpsertKey(lines, "MajorVer", MajorVer.ToString(), appendIfMissing: true);
+            UpsertKey(lines, "MinorVer", MinorVer.ToString(), appendIfMissing: true);
+            UpsertKey(lines, "RevisionVer", RevisionVer.ToString(), appendIfMissing: true);
+            UpsertKey(lines, "AutoIncrementVer", AutoIncrementVer ? "1" : "0", appendIfMissing: true);
+            UpsertKey(lines, "VersionFileDescription", $"\"{FileDescription}\"", appendIfMissing: !string.IsNullOrWhiteSpace(FileDescription));
+            UpsertKey(lines, "VersionCompanyName", $"\"{CompanyName}\"", appendIfMissing: !string.IsNullOrWhiteSpace(CompanyName));
+            UpsertKey(lines, "VersionLegalCopyright", $"\"{LegalCopyright}\"", appendIfMissing: !string.IsNullOrWhiteSpace(LegalCopyright));
 
             RawLines.Clear();
             RawLines.AddRange(lines);

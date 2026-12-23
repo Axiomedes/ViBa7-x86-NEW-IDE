@@ -88,13 +88,27 @@ public class FormDesignModel
     public double ClientWidthPixels
     {
         get => Math.Max(50, ClientWidth / TwipsPerPixel);
-        set => ClientWidth = Math.Max(750, (int)Math.Round(value * TwipsPerPixel));
+        set
+        {
+            ClientWidth = Math.Max(750, (int)Math.Round(value * TwipsPerPixel));
+            if (ScaleMode is null or 1 && ScaleWidth.HasValue)
+            {
+                ScaleWidth = ClientWidth;
+            }
+        }
     }
 
     public double ClientHeightPixels
     {
         get => Math.Max(50, ClientHeight / TwipsPerPixel);
-        set => ClientHeight = Math.Max(750, (int)Math.Round(value * TwipsPerPixel));
+        set
+        {
+            ClientHeight = Math.Max(750, (int)Math.Round(value * TwipsPerPixel));
+            if (ScaleMode is null or 1 && ScaleHeight.HasValue)
+            {
+                ScaleHeight = ClientHeight;
+            }
+        }
     }
 
     public void SetClientSizePixels(double width, double height)

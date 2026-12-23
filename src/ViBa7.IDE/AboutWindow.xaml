@@ -31,7 +31,7 @@
                 <TextBlock Text="ViBa7-x86 IDE" FontSize="20" FontWeight="Bold" Foreground="#003399"/>
                 <TextBlock x:Name="TxtAuthor" Text="Author: David Rojas [Axio.UK]" FontSize="12.5" FontWeight="SemiBold" Foreground="#222222" Margin="0,4,0,0"/>
                 <StackPanel Orientation="Horizontal" Margin="0,3,0,0">
-                    <TextBlock x:Name="TxtVersion" Text="Versión: 00.001.0636" FontSize="12" FontWeight="Bold" Foreground="#0055AA"/>
+                    <TextBlock x:Name="TxtVersion" Text="Versión: 00.001.0644" FontSize="12" FontWeight="Bold" Foreground="#0055AA"/>
                     <TextBlock Text="  •  " FontSize="12" Foreground="#888888"/>
                     <TextBlock x:Name="TxtLicenseHeader" Text="Licencia: GPL-3.0" FontSize="12" FontWeight="SemiBold" Foreground="#107C41"/>
                 </StackPanel>
@@ -61,7 +61,8 @@
                     <TextBlock Text="• Diseñador Visual WYSIWYG de Formularios y Controles (.frm)" Margin="4,2"/>
                     <TextBlock Text="• Persistencia OLE StdPicture canónica en recursos binarios (.frx)" Margin="4,2"/>
                     <TextBlock Text="• Ejecución en Caliente (Hot-Run / F5) con Ventana Inmediata y depuración" Margin="4,2"/>
-                    <TextBlock Text="• Toolchain desacoplado: Compilación x32 (Compatibilidad con VB6 SP6) y x64 (Proyectos nuevos)" Margin="4,2"/>
+                    <TextBlock Text="• Compilador nativo incluido (Tools\vb7c.exe v0.2.0): compilación x64 y x32 (EXE/DLL/OCX), imágenes .frx (WIC) e icono estándar ViBa7" Margin="4,2" TextWrapping="Wrap"/>
+                    <TextBlock Text="• Mapa de Código (CodeMap) sincronizado en tiempo real y Explorador de Proyectos mejorado" Margin="4,2" TextWrapping="Wrap"/>
                     <TextBlock Text="• Lector e integración de TypeLibs COM y controles OCX" Margin="4,2"/>
                     <TextBlock Text="• Editor de Menús jerárquico integrado (Ctrl+E)" Margin="4,2"/>
                     <TextBlock Text="• Preservación estricta de ANSI, CRLF y retrocompatibilidad con VB6 SP6" Margin="4,2"/>

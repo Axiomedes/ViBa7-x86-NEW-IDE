@@ -602,6 +602,10 @@ public partial class PropertyGridPanel : UserControl
                     }
 
                     int offset = FrxResourceFile.AppendResource(frxPath, imageBytes);
+                    if (_model != null && File.Exists(frxPath))
+                    {
+                        _model.OriginalFrxBytes = File.ReadAllBytes(frxPath);
+                    }
                     string frxFileName = Path.GetFileName(frxPath);
                     string reference = FrxResourceFile.FormatReference(frxFileName, offset);
 

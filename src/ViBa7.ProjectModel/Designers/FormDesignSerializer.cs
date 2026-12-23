@@ -130,15 +130,23 @@ public static class FormDesignSerializer
         WriteProp("ClientTop", model.ClientTop.ToString(CultureInfo.InvariantCulture));
         WriteProp("ClientWidth", model.ClientWidth.ToString(CultureInfo.InvariantCulture));
 
-        if (model.ScaleHeight.HasValue) WriteProp("ScaleHeight", model.ScaleHeight.Value.ToString(CultureInfo.InvariantCulture));
-        if (model.ScaleWidth.HasValue) WriteProp("ScaleWidth", model.ScaleWidth.Value.ToString(CultureInfo.InvariantCulture));
+        if (model.ScaleHeight.HasValue)
+        {
+            int sh = IsTwipsScaleMode(model.ScaleMode) ? model.ClientHeight : model.ScaleHeight.Value;
+            WriteProp("ScaleHeight", sh.ToString(CultureInfo.InvariantCulture));
+        }
+        if (model.ScaleWidth.HasValue)
+        {
+            int sw = IsTwipsScaleMode(model.ScaleMode) ? model.ClientWidth : model.ScaleWidth.Value;
+            WriteProp("ScaleWidth", sw.ToString(CultureInfo.InvariantCulture));
+        }
         if (model.ScaleMode.HasValue) WriteProp("ScaleMode", model.ScaleMode.Value.ToString(CultureInfo.InvariantCulture));
         if (model.StartUpPosition.HasValue) WriteProp("StartUpPosition", model.StartUpPosition.Value.ToString(CultureInfo.InvariantCulture), "'Windows Default");
         if (model.BorderStyle.HasValue) WriteProp("BorderStyle", model.BorderStyle.Value.ToString(CultureInfo.InvariantCulture));
 
         if (!string.IsNullOrEmpty(model.BackColorHex)) WriteProp("BackColor", model.BackColorHex);
         if (!string.IsNullOrEmpty(model.ForeColorHex)) WriteProp("ForeColor", model.ForeColorHex);
-        if (!string.IsNullOrEmpty(model.Picture)) WriteProp("Picture", model.Picture.StartsWith('"') ? model.Picture : $"\"{model.Picture}\"");
+        if (IsValidPictureReference(model.Picture)) WriteProp("Picture", model.Picture!.StartsWith('"') ? model.Picture : $"\"{model.Picture}\"");
 
         // Bloque Font
         if (model.Font != null)
@@ -193,7 +201,9 @@ public static class FormDesignSerializer
         // Propiedades canónicas
         if (ctrl.Index.HasValue) WriteProp("Index", ctrl.Index.Value.ToString(CultureInfo.InvariantCulture));
         if (ctrl.IsTimer || ctrl.Interval > 0) WriteProp("Interval", ctrl.Interval.ToString(CultureInfo.InvariantCulture));
-        if (!string.IsNullOrEmpty(ctrl.Caption)) WriteProp("Caption", $"\"{ctrl.Caption}\"");
+        bool isTextBox = ctrl.TypeName.Equals("VB.TextBox", StringComparison.OrdinalIgnoreCase)
+            || ctrl.TypeName.Equals("TextBox", StringComparison.OrdinalIgnoreCase);
+        if (!isTextBox && !string.IsNullOrEmpty(ctrl.Caption)) WriteProp("Caption", $"\"{ctrl.Caption}\"");
         if (!string.IsNullOrEmpty(ctrl.Text)) WriteProp("Text", $"\"{ctrl.Text}\"");
 
         WriteProp("Height", ctrl.Height.ToString(CultureInfo.InvariantCulture));
@@ -215,11 +225,11 @@ public static class FormDesignSerializer
         if (ctrl.ScrollBars.HasValue && ctrl.ScrollBars.Value > 0) WriteProp("ScrollBars", ctrl.ScrollBars.Value.ToString(CultureInfo.InvariantCulture));
 
         // Propiedades de imagen (PictureBox, CommandButton, etc.)
-        if (!string.IsNullOrEmpty(ctrl.Picture)) WriteProp("Picture", ctrl.Picture.StartsWith('"') ? ctrl.Picture : $"\"{ctrl.Picture}\"");
+        if (IsValidPictureReference(ctrl.Picture)) WriteProp("Picture", ctrl.Picture!.StartsWith('"') ? ctrl.Picture : $"\"{ctrl.Picture}\"");
         if (ctrl.Style != 0) WriteProp("Style", $"{ctrl.Style}  'Graphical");
         if (ctrl.AutoSize) WriteProp("AutoSize", "-1  'True");
-        if (!string.IsNullOrEmpty(ctrl.DownPicture)) WriteProp("DownPicture", ctrl.DownPicture.StartsWith('"') ? ctrl.DownPicture : $"\"{ctrl.DownPicture}\"");
-        if (!string.IsNullOrEmpty(ctrl.DisabledPicture)) WriteProp("DisabledPicture", ctrl.DisabledPicture.StartsWith('"') ? ctrl.DisabledPicture : $"\"{ctrl.DisabledPicture}\"");
+        if (IsValidPictureReference(ctrl.DownPicture)) WriteProp("DownPicture", ctrl.DownPicture!.StartsWith('"') ? ctrl.DownPicture : $"\"{ctrl.DownPicture}\"");
+        if (IsValidPictureReference(ctrl.DisabledPicture)) WriteProp("DisabledPicture", ctrl.DisabledPicture!.StartsWith('"') ? ctrl.DisabledPicture : $"\"{ctrl.DisabledPicture}\"");
 
         if (ctrl.PictureAlignment != PictureAlignment.Top)
         {
@@ -294,6 +304,17 @@ public static class FormDesignSerializer
         // End del control
         sb.AppendLine($"{indent}End");
     }
+
+    private static bool IsValidPictureReference(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return false;
+        string trimmed = value.Trim().Trim('"');
+        if (string.IsNullOrWhiteSpace(trimmed)) return false;
+        if (trimmed.StartsWith('(') && trimmed.EndsWith(')')) return false;
+        return true;
+    }
+
+    private static bool IsTwipsScaleMode(int? scaleMode) => scaleMode is null or 1;
 
     private static void SerializeFont(StringBuilder sb, string propertyName, FormFontDescription font, int indentLevel)
     {

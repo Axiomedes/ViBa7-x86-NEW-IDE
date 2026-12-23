@@ -354,6 +354,144 @@ public class Vb7cCompilerServiceTests
         }
     }
 
+    [Fact]
+    public void DetectPeArchitecture_IdentifiesWin32AndWin64Binaries()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "ViBa7_PeArch_" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(tempDir);
+
+        try
+        {
+            string pe32Path = Path.Combine(tempDir, "fake32.ocx");
+            string pe64Path = Path.Combine(tempDir, "fake64.ocx");
+            string badPath = Path.Combine(tempDir, "notpe.bin");
+
+            WriteMinimalPe(pe32Path, 0x014C);
+            WriteMinimalPe(pe64Path, 0x8664);
+            File.WriteAllBytes(badPath, new byte[] { 1, 2, 3, 4 });
+
+            Assert.Equal(PeMachineArchitecture.X86, Vb7cCompilerService.DetectPeArchitecture(pe32Path));
+            Assert.Equal(PeMachineArchitecture.X64, Vb7cCompilerService.DetectPeArchitecture(pe64Path));
+            Assert.Equal(PeMachineArchitecture.Unknown, Vb7cCompilerService.DetectPeArchitecture(badPath));
+            Assert.Equal(PeMachineArchitecture.Unknown, Vb7cCompilerService.DetectPeArchitecture(Path.Combine(tempDir, "missing.ocx")));
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void AnalyzeProjectOcxCompatibility_WarnsOnX86OcxForWin64Target()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "ViBa7_OcxCompat_" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(tempDir);
+
+        try
+        {
+            string ocx32 = Path.Combine(tempDir, "Legacy32.ocx");
+            WriteMinimalPe(ocx32, 0x014C);
+
+            var projNoOcx = new ViBa7.ProjectModel.Vbp.VB6Project { Name = "CleanProj" };
+            var cleanReport = Vb7cCompilerService.AnalyzeProjectOcxCompatibility(projNoOcx, Vb7cTargetArchitecture.Win64);
+            Assert.False(cleanReport.HasExternalOcx);
+            Assert.False(cleanReport.HasX86OcxOnWin64);
+
+            var projWithOcx = new ViBa7.ProjectModel.Vbp.VB6Project
+            {
+                Name = "OcxProj",
+                ProjectFilePath = Path.Combine(tempDir, "OcxProj.vbp")
+            };
+            projWithOcx.Items.Add(new ViBa7.ProjectModel.Vbp.ProjectItem
+            {
+                Type = ViBa7.ProjectModel.Vbp.ProjectItemType.ActiveXControl,
+                Name = "Legacy32",
+                RelativePath = "Legacy32.ocx",
+                AbsolutePath = ocx32,
+                FileExists = true
+            });
+
+            var report64 = Vb7cCompilerService.AnalyzeProjectOcxCompatibility(projWithOcx, Vb7cTargetArchitecture.Win64);
+            Assert.True(report64.HasExternalOcx);
+            Assert.True(report64.HasX86OcxOnWin64);
+            Assert.Contains("Legacy32.ocx [x86 (32-bit)]", report64.DetectedOcxEntries);
+            Assert.Contains("VB7C_OCX_001", report64.Message);
+
+            var report32 = Vb7cCompilerService.AnalyzeProjectOcxCompatibility(projWithOcx, Vb7cTargetArchitecture.Win32);
+            Assert.True(report32.HasExternalOcx);
+            Assert.False(report32.HasX86OcxOnWin64);
+            Assert.Contains("Track B", report32.Message);
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void SaveMetadataToVbpFile_PersistsVersionTitleAndCompanyInWindows1252()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "ViBa7_VbpMeta_" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(tempDir);
+
+        try
+        {
+            string vbpPath = Path.Combine(tempDir, "MetaTest.vbp");
+            string initial =
+                "Type=Exe\r\n" +
+                "Form=Form1.frm\r\n" +
+                "Name=\"MetaTest\"\r\n" +
+                "Title=\"OldTitle\"\r\n" +
+                "MajorVer=1\r\n" +
+                "MinorVer=0\r\n" +
+                "RevisionVer=0\r\n" +
+                "AutoIncrementVer=0\r\n";
+            File.WriteAllText(vbpPath, initial, Encoding.GetEncoding(1252));
+
+            var proj = ViBa7.ProjectModel.Vbp.VbpParser.Parse(vbpPath);
+            proj.Title = "Aplicación ViBa7";
+            proj.ExeName32 = "MiApp.exe";
+            proj.MajorVer = 2;
+            proj.MinorVer = 3;
+            proj.RevisionVer = 15;
+            proj.AutoIncrementVer = true;
+            proj.CompanyName = "Axiomedes S.A.";
+            proj.FileDescription = "Descripción técnica";
+            proj.LegalCopyright = "© 2026 Axiomedes";
+
+            Assert.True(proj.SaveMetadataToVbpFile());
+
+            var reloaded = ViBa7.ProjectModel.Vbp.VbpParser.Parse(vbpPath);
+            Assert.Equal("Aplicación ViBa7", reloaded.Title);
+            Assert.Equal("MiApp.exe", reloaded.ExeName32);
+            Assert.Equal(2, reloaded.MajorVer);
+            Assert.Equal(3, reloaded.MinorVer);
+            Assert.Equal(15, reloaded.RevisionVer);
+            Assert.True(reloaded.AutoIncrementVer);
+            Assert.Equal("Axiomedes S.A.", reloaded.CompanyName);
+            Assert.Equal("Descripción técnica", reloaded.FileDescription);
+            Assert.Equal("© 2026 Axiomedes", reloaded.LegalCopyright);
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
+
+    private static void WriteMinimalPe(string path, ushort machine)
+    {
+        byte[] data = new byte[0x100];
+        data[0] = (byte)'M';
+        data[1] = (byte)'Z';
+        BitConverter.GetBytes(0x80).CopyTo(data, 0x3C);
+        data[0x80] = (byte)'P';
+        data[0x81] = (byte)'E';
+        data[0x82] = 0;
+        data[0x83] = 0;
+        BitConverter.GetBytes(machine).CopyTo(data, 0x84);
+        File.WriteAllBytes(path, data);
+    }
+
     private static ushort ReadPeMachine(string exePath)
     {
         byte[] bytes = File.ReadAllBytes(exePath);

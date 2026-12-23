@@ -30,7 +30,10 @@ public partial class MakeProjectExeDialog : Window
     /// </summary>
     public CompileResult? CompileResult { get; private set; }
 
-    public MakeProjectExeDialog(VB6Project project)
+    public MakeProjectExeDialog(
+        VB6Project project,
+        Vb7cTargetArchitecture? initialTarget = null,
+        bool checkOnly = false)
     {
         InitializeComponent();
         _project = project ?? throw new ArgumentNullException(nameof(project));
@@ -75,6 +78,26 @@ public partial class MakeProjectExeDialog : Window
         TxtDescription.Text = _project.FileDescription;
         TxtCompany.Text = _project.CompanyName;
         TxtCopyright.Text = _project.LegalCopyright;
+
+        if (initialTarget.HasValue)
+        {
+            switch (initialTarget.Value)
+            {
+                case Vb7cTargetArchitecture.Win32:
+                    RbTargetWin32.IsChecked = true;
+                    break;
+                case Vb7cTargetArchitecture.Both:
+                    RbTargetBoth.IsChecked = true;
+                    break;
+                default:
+                    RbTargetWin64.IsChecked = true;
+                    break;
+            }
+        }
+        if (checkOnly)
+        {
+            ChkCheckOnly.IsChecked = true;
+        }
 
         _isInitializing = false;
         UpdateDynamicUiState();
@@ -187,6 +210,24 @@ public partial class MakeProjectExeDialog : Window
         {
             TxtDualPreview.Visibility = Visibility.Collapsed;
         }
+
+        var ocxReport = Vb7cCompilerService.AnalyzeProjectOcxCompatibility(_project, target);
+        if (ocxReport.HasExternalOcx)
+        {
+            bool isCritical = ocxReport.HasX86OcxOnWin64;
+            var fg = new SolidColorBrush(isCritical ? Color.FromRgb(197, 34, 31) : Color.FromRgb(176, 96, 0));
+            var bg = new SolidColorBrush(isCritical ? Color.FromRgb(252, 232, 230) : Color.FromRgb(255, 248, 225));
+            BorderOcxWarning.Background = bg;
+            BorderOcxWarning.BorderBrush = fg;
+            TxtOcxWarningTitle.Foreground = fg;
+            TxtOcxWarningTitle.Text = ocxReport.Title;
+            TxtOcxWarningBody.Text = ocxReport.Message;
+            BorderOcxWarning.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            BorderOcxWarning.Visibility = Visibility.Collapsed;
+        }
     }
 
     private void BtnBrowse_Click(object sender, RoutedEventArgs e)
@@ -284,6 +325,11 @@ public partial class MakeProjectExeDialog : Window
         if (!checkOnly && !string.IsNullOrWhiteSpace(outputPath))
         {
             _project.ExeName32 = Path.GetFileName(outputPath);
+        }
+
+        if (!checkOnly)
+        {
+            _project.SaveMetadataToVbpFile();
         }
 
         var defines = (TxtDefines.Text ?? string.Empty)
