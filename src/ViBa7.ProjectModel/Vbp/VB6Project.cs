@@ -419,5 +419,248 @@ public class VB6Project
             _cachedUserControlModels.Remove(keyOrPath);
         }
     }
+
+    /// <summary>
+    /// Determina si un formulario es el objeto de inicio (Startup) del proyecto.
+    /// </summary>
+    public bool IsStartupForm(ProjectItem item)
+    {
+        if (item == null || item.Type != ProjectItemType.Form || string.IsNullOrWhiteSpace(Startup))
+        {
+            return false;
+        }
+
+        string cleanStartup = Startup.Trim().Trim('"');
+        string fileStem = Path.GetFileNameWithoutExtension(item.RelativePath);
+        return string.Equals(cleanStartup, item.Name, StringComparison.OrdinalIgnoreCase) ||
+               (!string.IsNullOrEmpty(fileStem) && string.Equals(cleanStartup, fileStem, StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>
+    /// Establece el objeto de inicio (Startup) en memoria y lo persiste en el archivo .vbp.
+    /// </summary>
+    public bool SetStartupObject(string startupName)
+    {
+        Startup = startupName?.Trim().Trim('"') ?? string.Empty;
+        Settings["Startup"] = Startup;
+
+        if (string.IsNullOrWhiteSpace(ProjectFilePath) || !File.Exists(ProjectFilePath))
+        {
+            return true;
+        }
+
+        try
+        {
+            var enc = System.Text.Encoding.GetEncoding(1252);
+            var lines = File.ReadAllLines(ProjectFilePath, enc).ToList();
+            string newLine = string.IsNullOrEmpty(Startup) ? "Startup=\"(None)\"" : $"Startup=\"{Startup}\"";
+            bool replaced = false;
+
+            for (int i = 0; i < lines.Count; i++)
+            {
+                if (lines[i].TrimStart().StartsWith("Startup=", StringComparison.OrdinalIgnoreCase))
+                {
+                    lines[i] = newLine;
+                    replaced = true;
+                    break;
+                }
+            }
+
+            if (!replaced)
+            {
+                lines.Add(newLine);
+            }
+
+            RawLines.Clear();
+            RawLines.AddRange(lines);
+            File.WriteAllLines(ProjectFilePath, lines, enc);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Quita un elemento del proyecto (Formulario, Módulo, Clase, UserControl, PropertyPage, ActiveXControl o Reference)
+    /// tanto de la estructura en memoria como del archivo .vbp en disco.
+    /// </summary>
+    public bool RemoveProjectItem(ProjectItem item)
+    {
+        if (item == null) return false;
+
+        if (item.Type == ProjectItemType.ActiveXControl)
+        {
+            if (!string.IsNullOrEmpty(item.Name)) RemoveActiveXControl(item.Name);
+            if (!string.IsNullOrEmpty(item.Guid)) RemoveActiveXControl(item.Guid);
+            if (!string.IsNullOrEmpty(item.AbsolutePath)) RemoveActiveXControl(item.AbsolutePath);
+            if (!string.IsNullOrEmpty(item.RelativePath)) RemoveActiveXControl(item.RelativePath);
+        }
+        else if (item.Type == ProjectItemType.Reference)
+        {
+            if (!string.IsNullOrEmpty(item.Guid)) RemoveReference(item.Guid);
+            if (!string.IsNullOrEmpty(item.AbsolutePath)) RemoveReference(item.AbsolutePath);
+            Items.Remove(item);
+        }
+        else
+        {
+            bool wasStartup = IsStartupForm(item);
+            Items.Remove(item);
+
+            if (item.Type == ProjectItemType.UserControl)
+            {
+                InvalidateUserControlCache(item.AbsolutePath);
+            }
+
+            if (wasStartup)
+            {
+                var nextForm = Forms.FirstOrDefault();
+                bool hasSubMain = Modules.Any(m =>
+                {
+                    if (!m.FileExists || string.IsNullOrEmpty(m.AbsolutePath)) return false;
+                    try
+                    {
+                        string txt = File.ReadAllText(m.AbsolutePath, System.Text.Encoding.GetEncoding(1252));
+                        return txt.Contains("Sub Main", StringComparison.OrdinalIgnoreCase);
+                    }
+                    catch { return false; }
+                });
+
+                Startup = nextForm != null ? nextForm.Name : (hasSubMain ? "Sub Main" : string.Empty);
+                Settings["Startup"] = Startup;
+            }
+        }
+
+        return RemoveDirectiveFromVbpFile(item.Type, item.RawLine, item.RelativePath, item.Name, item.Guid);
+    }
+
+    /// <summary>
+    /// Quita una referencia COM / Librería del proyecto en memoria y del archivo .vbp en disco.
+    /// </summary>
+    public bool RemoveProjectReference(ProjectReference reference)
+    {
+        if (reference == null) return false;
+
+        if (!string.IsNullOrEmpty(reference.Guid))
+        {
+            RemoveReference(reference.Guid);
+        }
+        if (!string.IsNullOrEmpty(reference.FilePath))
+        {
+            RemoveReference(reference.FilePath);
+        }
+        References.Remove(reference);
+
+        return RemoveDirectiveFromVbpFile(
+            ProjectItemType.Reference,
+            reference.RawLine,
+            reference.FilePath,
+            reference.Description,
+            reference.Guid);
+    }
+
+    private bool RemoveDirectiveFromVbpFile(
+        ProjectItemType itemType,
+        string? rawLine,
+        string? relativeOrFilePath,
+        string? itemName,
+        string? guid)
+    {
+        if (string.IsNullOrWhiteSpace(ProjectFilePath) || !File.Exists(ProjectFilePath))
+        {
+            if (!string.IsNullOrWhiteSpace(rawLine))
+            {
+                RawLines.RemoveAll(l => string.Equals(l.Trim(), rawLine.Trim(), StringComparison.OrdinalIgnoreCase));
+            }
+            return true;
+        }
+
+        try
+        {
+            var enc = System.Text.Encoding.GetEncoding(1252);
+            var lines = File.ReadAllLines(ProjectFilePath, enc).ToList();
+            string cleanGuid = guid?.Trim('{', '}') ?? string.Empty;
+            string fileName = !string.IsNullOrWhiteSpace(relativeOrFilePath) ? Path.GetFileName(relativeOrFilePath) : string.Empty;
+            string expectedPrefix = itemType switch
+            {
+                ProjectItemType.Form => "Form=",
+                ProjectItemType.Module => "Module=",
+                ProjectItemType.Class => "Class=",
+                ProjectItemType.UserControl => "UserControl=",
+                ProjectItemType.PropertyPage => "PropertyPage=",
+                ProjectItemType.UserDocument => "UserDocument=",
+                ProjectItemType.Designer => "Designer=",
+                ProjectItemType.ActiveXControl => "Object=",
+                ProjectItemType.Reference => "Reference=",
+                _ => string.Empty
+            };
+
+            bool removedAny = false;
+
+            if (!string.IsNullOrWhiteSpace(rawLine))
+            {
+                int idx = lines.FindIndex(l => string.Equals(l.Trim(), rawLine.Trim(), StringComparison.OrdinalIgnoreCase));
+                if (idx >= 0)
+                {
+                    lines.RemoveAt(idx);
+                    removedAny = true;
+                }
+            }
+
+            if (!removedAny && !string.IsNullOrEmpty(expectedPrefix))
+            {
+                for (int i = lines.Count - 1; i >= 0; i--)
+                {
+                    string trimmed = lines[i].Trim();
+                    if (!trimmed.StartsWith(expectedPrefix, StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    string rhs = trimmed[expectedPrefix.Length..].Trim();
+
+                    bool matchByGuid = !string.IsNullOrEmpty(cleanGuid) &&
+                                       rhs.Contains(cleanGuid, StringComparison.OrdinalIgnoreCase);
+
+                    bool matchByRelPath = !string.IsNullOrEmpty(relativeOrFilePath) &&
+                                          (string.Equals(rhs.Trim('"'), relativeOrFilePath, StringComparison.OrdinalIgnoreCase) ||
+                                           rhs.EndsWith($"; {relativeOrFilePath}", StringComparison.OrdinalIgnoreCase) ||
+                                           rhs.EndsWith($";{relativeOrFilePath}", StringComparison.OrdinalIgnoreCase));
+
+                    bool matchByFileName = !string.IsNullOrEmpty(fileName) &&
+                                           (string.Equals(rhs.Trim('"'), fileName, StringComparison.OrdinalIgnoreCase) ||
+                                            rhs.EndsWith($"\\{fileName}", StringComparison.OrdinalIgnoreCase) ||
+                                            rhs.EndsWith($"; {fileName}", StringComparison.OrdinalIgnoreCase) ||
+                                            rhs.EndsWith($";{fileName}", StringComparison.OrdinalIgnoreCase) ||
+                                            (itemType == ProjectItemType.Reference && rhs.Contains($"#{fileName}#", StringComparison.OrdinalIgnoreCase)));
+
+                    if (matchByGuid || matchByRelPath || matchByFileName)
+                    {
+                        lines.RemoveAt(i);
+                        removedAny = true;
+                        break;
+                    }
+                }
+            }
+
+            for (int i = 0; i < lines.Count; i++)
+            {
+                if (lines[i].TrimStart().StartsWith("Startup=", StringComparison.OrdinalIgnoreCase))
+                {
+                    string desiredStartup = string.IsNullOrEmpty(Startup) ? "Startup=\"(None)\"" : $"Startup=\"{Startup}\"";
+                    lines[i] = desiredStartup;
+                    break;
+                }
+            }
+
+            RawLines.Clear();
+            RawLines.AddRange(lines);
+            File.WriteAllLines(ProjectFilePath, lines, enc);
+            return removedAny;
+        }
+        catch
+        {
+            return false;
+        }
+    }
 }
 

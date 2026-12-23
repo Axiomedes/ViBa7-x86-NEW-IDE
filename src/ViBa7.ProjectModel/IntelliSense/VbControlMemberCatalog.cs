@@ -571,6 +571,275 @@ public static class VbControlMemberCatalog
     }
 
     /// <summary>
+    /// Extrae el GUID ({...}) y el nombre de archivo o referencia de una línea Object = ... de cabecera .frm.
+    /// </summary>
+    public static bool TryParseObjectDeclarationLine(string objectDeclarationLine, out string? guid, out string? fileName)
+    {
+        guid = null;
+        fileName = null;
+
+        if (string.IsNullOrWhiteSpace(objectDeclarationLine))
+        {
+            return false;
+        }
+
+        string trimmed = objectDeclarationLine.Trim();
+        int openBrace = trimmed.IndexOf('{');
+        int closeBrace = openBrace >= 0 ? trimmed.IndexOf('}', openBrace + 1) : -1;
+        if (openBrace >= 0 && closeBrace > openBrace)
+        {
+            guid = trimmed.Substring(openBrace, closeBrace - openBrace + 1);
+        }
+
+        int semiIdx = trimmed.IndexOf(';');
+        if (semiIdx >= 0 && semiIdx < trimmed.Length - 1)
+        {
+            string rhs = trimmed[(semiIdx + 1)..].Trim().Trim('"').Trim();
+            if (!string.IsNullOrEmpty(rhs))
+            {
+                fileName = Path.GetFileName(rhs);
+            }
+        }
+        else if (trimmed.StartsWith("Object", StringComparison.OrdinalIgnoreCase))
+        {
+            int eqIdx = trimmed.IndexOf('=');
+            if (eqIdx >= 0 && eqIdx < trimmed.Length - 1)
+            {
+                string val = trimmed[(eqIdx + 1)..].Trim().Trim('"').Trim();
+                if (val.StartsWith("*\\A", StringComparison.OrdinalIgnoreCase) && val.Length > 3)
+                {
+                    fileName = Path.GetFileName(val[3..]);
+                }
+                else if (!val.Contains('{'))
+                {
+                    fileName = Path.GetFileName(val);
+                }
+            }
+        }
+
+        return !string.IsNullOrEmpty(guid) || !string.IsNullOrEmpty(fileName);
+    }
+
+    /// <summary>
+    /// Determina si una biblioteca OCX cargada corresponde a un tipo de control (ej. "AXLPCTRL.axLabelPlus").
+    /// </summary>
+    private static bool DoesLibraryOwnControlType(OcxLibraryInfo lib, string controlTypeName)
+    {
+        if (string.IsNullOrWhiteSpace(controlTypeName)) return false;
+
+        string normalized = NormalizeTypeName(controlTypeName);
+        int dot = normalized.LastIndexOf('.');
+        string? prefix = dot > 0 ? normalized[..dot] : null;
+        string shortName = dot >= 0 && dot < normalized.Length - 1 ? normalized[(dot + 1)..] : normalized;
+
+        string? fileStem = !string.IsNullOrWhiteSpace(lib.FilePath)
+            ? Path.GetFileNameWithoutExtension(lib.FilePath)
+            : null;
+
+        if (!string.IsNullOrEmpty(prefix))
+        {
+            bool prefixMatches =
+                (!string.IsNullOrEmpty(lib.LibraryName) && string.Equals(lib.LibraryName, prefix, StringComparison.OrdinalIgnoreCase)) ||
+                (!string.IsNullOrEmpty(fileStem) && string.Equals(fileStem, prefix, StringComparison.OrdinalIgnoreCase));
+
+            if (!prefixMatches)
+            {
+                return false;
+            }
+
+            // Si el prefijo coincide con el nombre de librería del TypeLib (ej. XtremeSuiteControls o AXLPCTRL), pertenece a esta librería
+            if (!string.IsNullOrEmpty(lib.LibraryName) && string.Equals(lib.LibraryName, prefix, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return lib.Controls.Any(c => string.Equals(c.Name, shortName, StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>
+    /// Intenta resolver la información TypeLib asociada a una declaración Object = ... de un .frm.
+    /// </summary>
+    public static OcxLibraryInfo? TryResolveLibraryForObjectDeclaration(string objectDeclarationLine, string? formDirectory = null)
+    {
+        if (!TryParseObjectDeclarationLine(objectDeclarationLine, out string? guid, out string? fileName))
+        {
+            return null;
+        }
+
+        string? cleanGuid = guid?.Trim('{', '}');
+
+        lock (_syncLock)
+        {
+            foreach (var lib in _registeredOcxLibraries)
+            {
+                if (!string.IsNullOrEmpty(cleanGuid) &&
+                    !string.IsNullOrEmpty(lib.Guid) &&
+                    string.Equals(lib.Guid.Trim('{', '}'), cleanGuid, StringComparison.OrdinalIgnoreCase))
+                {
+                    return lib;
+                }
+
+                if (!string.IsNullOrEmpty(fileName) &&
+                    !string.IsNullOrEmpty(lib.FilePath) &&
+                    string.Equals(Path.GetFileName(lib.FilePath), fileName, StringComparison.OrdinalIgnoreCase))
+                {
+                    return lib;
+                }
+            }
+        }
+
+        // Intentar cargar perezosamente desde disco o Registro de Windows usando GUID / nombre de archivo
+        if (OperatingSystem.IsWindows())
+        {
+            string? resolvedPath = OcxTypeLibReader.ResolveOcxPath(fileName ?? string.Empty, formDirectory, guid);
+            if (!string.IsNullOrEmpty(resolvedPath) && File.Exists(resolvedPath))
+            {
+                if (OcxTypeLibReader.TryReadTypeLib(resolvedPath, out var loadedLib, out _) && loadedLib != null)
+                {
+                    RegisterOcxLibrary(loadedLib);
+                    return loadedLib;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Filtra las declaraciones Object = ... de un formulario, conservando únicamente aquellas
+    /// que realmente son utilizadas por al menos un control no intrínseco presente en el formulario.
+    /// </summary>
+    public static List<string> FilterUsedObjectDeclarations(
+        IEnumerable<string> existingDeclarations,
+        IEnumerable<string> activeNonIntrinsicControlTypes,
+        string? formDirectory = null)
+    {
+        var activeTypes = activeNonIntrinsicControlTypes
+            .Where(t => !string.IsNullOrWhiteSpace(t) && !t.StartsWith("VB.", StringComparison.OrdinalIgnoreCase))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        // Si no queda ningún control externo/ActiveX en el formulario, no debe quedar ninguna línea Object = ...
+        if (activeTypes.Count == 0)
+        {
+            return [];
+        }
+
+        var declarations = existingDeclarations
+            .Select(d => d?.Trim() ?? string.Empty)
+            .Where(d => !string.IsNullOrEmpty(d))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        // Mapear qué controles activos quedan explicados por declaraciones resolubles o cabeceras conocidas
+        var matchedActiveTypes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var keptDeclarations = new List<string>();
+        var unresolvedDeclarations = new List<(string Line, string? FileStem)>();
+
+        foreach (var decl in declarations)
+        {
+            TryParseObjectDeclarationLine(decl, out string? guid, out string? fileName);
+            string? cleanGuid = guid?.Trim('{', '}');
+            string? fileStem = !string.IsNullOrEmpty(fileName) ? Path.GetFileNameWithoutExtension(fileName) : null;
+
+            var lib = TryResolveLibraryForObjectDeclaration(decl, formDirectory);
+            if (lib != null)
+            {
+                bool usedByAny = false;
+                foreach (var ctrlType in activeTypes)
+                {
+                    if (DoesLibraryOwnControlType(lib, ctrlType))
+                    {
+                        usedByAny = true;
+                        matchedActiveTypes.Add(ctrlType);
+                    }
+                }
+
+                if (usedByAny)
+                {
+                    keptDeclarations.Add(decl);
+                }
+                continue;
+            }
+
+            // Si la librería OCX no está instalada en este equipo, comprobar coincidencia directa por cabecera registrada o nombre de archivo/proyecto
+            bool directMatch = false;
+            foreach (var ctrlType in activeTypes)
+            {
+                if (TryGetOcxObjectHeaderForControl(ctrlType, out string neededHeader) && !string.IsNullOrEmpty(neededHeader))
+                {
+                    TryParseObjectDeclarationLine(neededHeader, out string? neededGuid, out string? neededFile);
+                    if ((!string.IsNullOrEmpty(cleanGuid) && !string.IsNullOrEmpty(neededGuid) &&
+                         string.Equals(cleanGuid, neededGuid.Trim('{', '}'), StringComparison.OrdinalIgnoreCase)) ||
+                        (!string.IsNullOrEmpty(fileName) && !string.IsNullOrEmpty(neededFile) &&
+                         string.Equals(fileName, neededFile, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        directMatch = true;
+                        matchedActiveTypes.Add(ctrlType);
+                    }
+                }
+
+                int dot = ctrlType.LastIndexOf('.');
+                string? prefix = dot > 0 ? ctrlType[..dot] : null;
+                if (!string.IsNullOrEmpty(prefix) && !string.IsNullOrEmpty(fileStem) &&
+                    (string.Equals(prefix, fileStem, StringComparison.OrdinalIgnoreCase) ||
+                     fileStem.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ||
+                     prefix.StartsWith(fileStem, StringComparison.OrdinalIgnoreCase)))
+                {
+                    directMatch = true;
+                    matchedActiveTypes.Add(ctrlType);
+                }
+            }
+
+            if (directMatch)
+            {
+                keptDeclarations.Add(decl);
+            }
+            else
+            {
+                unresolvedDeclarations.Add((decl, fileStem));
+            }
+        }
+
+        // Comprobar si algún control activo se resuelve mediante el catálogo/registro a su propia cabecera
+        foreach (var ctrlType in activeTypes)
+        {
+            if (matchedActiveTypes.Contains(ctrlType)) continue;
+
+            if (TryGetOcxObjectHeaderForControl(ctrlType, out _) || IsUserControlRegistered(ctrlType))
+            {
+                matchedActiveTypes.Add(ctrlType);
+            }
+        }
+
+        // Solo conservar declaraciones no resueltas (OCX no instalado en la máquina) si también existen controles activos sin resolver
+        bool hasUnaccountedActiveControls = activeTypes.Any(t => !matchedActiveTypes.Contains(t));
+        if (hasUnaccountedActiveControls && unresolvedDeclarations.Count > 0)
+        {
+            foreach (var (line, _) in unresolvedDeclarations)
+            {
+                keptDeclarations.Add(line);
+            }
+        }
+
+        return keptDeclarations;
+    }
+
+    private static bool IsUserControlRegistered(string controlTypeName)
+    {
+        if (string.IsNullOrWhiteSpace(controlTypeName)) return false;
+        string normalized = NormalizeTypeName(controlTypeName);
+        int dot = normalized.LastIndexOf('.');
+        string shortName = dot >= 0 && dot < normalized.Length - 1 ? normalized[(dot + 1)..] : normalized;
+
+        lock (_syncLock)
+        {
+            return _registeredUserControlTypes.Contains(normalized) || _registeredUserControlTypes.Contains(shortName);
+        }
+    }
+
+    /// <summary>
     /// Retorna la lista de bibliotecas OCX registradas dinámicamente.
     /// </summary>
     public static IReadOnlyList<OcxLibraryInfo> GetRegisteredOcxLibraries()

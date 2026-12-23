@@ -59,6 +59,8 @@ public class AppSettings
     public double ToolboxWidth { get; set; } = 135.0;
     public bool ShowProperties { get; set; } = true;
     public double PropertiesHeight { get; set; } = 320.0;
+    public bool ShowCodeMap { get; set; } = true;
+    public double CodeMapWidth { get; set; } = 165.0;
     public bool ShowOutputPanel { get; set; } = false;
     public double OutputPanelHeight { get; set; } = 140.0;
 

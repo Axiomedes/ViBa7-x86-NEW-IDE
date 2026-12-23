@@ -39,6 +39,7 @@ public partial class MainWindow : Window
     private VB6ProjectGroup? _currentProjectGroup;
     private LiveExecutionHost? _liveExecutionHost;
     private LiveFormWindow? _liveFormWindow;
+    private CodeMapWindow? _floatingCodeMapWindow;
 
     public EditorTabItem? ActiveTab => DocumentsTabControl.SelectedItem as EditorTabItem;
     public TextEditor? ActiveEditor => ActiveTab?.Editor;
@@ -94,6 +95,10 @@ public partial class MainWindow : Window
         MenuToggleProperties.IsChecked = _settings.ShowProperties;
         RowProperties.Height = _settings.ShowProperties ? new GridLength(_settings.PropertiesHeight) : new GridLength(0);
         RowPropertiesSplitter.Height = _settings.ShowProperties ? new GridLength(4) : new GridLength(0);
+
+        MainCodeMapPanel.RequestClose += () => SetCodeMapVisibility(false);
+        MainCodeMapPanel.RequestToggleFloat += ToggleFloatingCodeMapWindow;
+        SetCodeMapVisibility(_settings.ShowCodeMap);
 
         MenuToggleOutput.IsChecked = _settings.ShowOutputPanel;
         SetOutputPanelVisibility(_settings.ShowOutputPanel);
@@ -178,6 +183,18 @@ public partial class MainWindow : Window
             _settings.PropertiesHeight = RowProperties.Height.Value;
         }
 
+        _settings.ShowCodeMap = MenuToggleCodeMap.IsChecked || _floatingCodeMapWindow != null;
+        if (ColCodeMap.Width.Value > 60)
+        {
+            _settings.CodeMapWidth = ColCodeMap.Width.Value;
+        }
+        if (_floatingCodeMapWindow != null)
+        {
+            var floatWin = _floatingCodeMapWindow;
+            _floatingCodeMapWindow = null;
+            try { floatWin.Close(); } catch { }
+        }
+
         _settings.ShowOutputPanel = MenuToggleOutput.IsChecked;
         if (RowOutput.Height.Value > 30)
         {
@@ -227,6 +244,8 @@ public partial class MainWindow : Window
     {
         UpdateStatusFromActiveTab();
         SyncDesignerPanelsWithActiveTab();
+        SyncCodeMapWithActiveTab();
+        UpdateRemoveProjectItemUIState();
     }
 
     private void UpdateStatusFromActiveTab()
@@ -524,6 +543,8 @@ public partial class MainWindow : Window
         UpdateDocumentsVisibility();
         UpdateStatusFromActiveTab();
         SyncDesignerPanelsWithActiveTab();
+        SyncCodeMapWithActiveTab();
+        UpdateRemoveProjectItemUIState();
         return true;
     }
 
@@ -552,6 +573,8 @@ public partial class MainWindow : Window
         if (SepGroupOptions != null) SepGroupOptions.Visibility = Visibility.Collapsed;
 
         ProjectTreeView.Items.Clear();
+        RefreshProjectTree();
+        UpdateRemoveProjectItemUIState();
 
         MainPropertyGridPanel.ClearModel();
         ControlToolboxRegistry.UnregisterUserControlTools();
@@ -655,15 +678,23 @@ public partial class MainWindow : Window
             ProjectTreeView.Items.Clear();
             var groupRoot = new TreeViewItem
             {
-                Header = $"?? Grupo de Proyectos: {_currentProjectGroup.Name} ({Path.GetFileName(_currentProjectGroup.GroupFilePath)})",
+                Header = BuildTreeHeader(
+                    "Icon_ProjectGroup",
+                    $"Grupo: {_currentProjectGroup.Name}",
+                    Path.GetFileName(_currentProjectGroup.GroupFilePath),
+                    badgeText: $"{_currentProjectGroup.Projects.Count} proy.",
+                    badgeBgHex: "#EFE7F9",
+                    badgeFgHex: "#5C2D91",
+                    isBold: true),
                 IsExpanded = true,
-                FontWeight = FontWeights.Bold
+                Tag = _currentProjectGroup
             };
 
             var groupMenu = new ContextMenu();
             var mnuSaveGroup = new MenuItem
             {
-                Header = "Guardar grupo de proyectos (.vbg)"
+                Header = "Guardar grupo de proyectos (.vbg)",
+                Icon = CreateMenuIcon("Icon_SaveAll")
             };
             mnuSaveGroup.Click += (s, e) => MenuSaveProjectGroup_Click(s, e);
             groupMenu.Items.Add(mnuSaveGroup);
@@ -687,7 +718,7 @@ public partial class MainWindow : Window
             {
                 ProjectTreeView.Items.Add(new TreeViewItem
                 {
-                    Header = "No se encontraron coincidencias para la bÃºsqueda",
+                    Header = "No se encontraron coincidencias para el filtro actual",
                     Foreground = Brushes.Gray,
                     FontStyle = FontStyles.Italic
                 });
@@ -705,7 +736,7 @@ public partial class MainWindow : Window
             {
                 ProjectTreeView.Items.Add(new TreeViewItem
                 {
-                    Header = "No se encontraron coincidencias para la bÃºsqueda",
+                    Header = "No se encontraron coincidencias para el filtro actual",
                     Foreground = Brushes.Gray,
                     FontStyle = FontStyles.Italic
                 });
@@ -716,7 +747,7 @@ public partial class MainWindow : Window
             ProjectTreeView.Items.Clear();
             ProjectTreeView.Items.Add(new TreeViewItem
             {
-                Header = "NingÃºn proyecto abierto",
+                Header = "Ningún proyecto abierto",
                 IsSelected = true,
                 Foreground = Brushes.Gray,
                 FontStyle = FontStyles.Italic
@@ -724,39 +755,148 @@ public partial class MainWindow : Window
         }
 
         UpdateMakeExeMenuState();
+        UpdateRemoveProjectItemUIState();
+    }
+
+    private Image? CreateMenuIcon(string resourceKey, double size = 14)
+    {
+        if (TryFindResource(resourceKey) is not ImageSource src)
+            return null;
+
+        var img = new Image
+        {
+            Source = src,
+            Width = size,
+            Height = size,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
+        return img;
+    }
+
+    private FrameworkElement BuildTreeHeader(
+        string iconResourceKey,
+        string primaryText,
+        string? secondaryText = null,
+        string? badgeText = null,
+        string badgeBgHex = "#E6EEF8",
+        string badgeFgHex = "#1E4B85",
+        bool isBold = false,
+        bool isMissing = false)
+    {
+        var panel = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+
+        if (TryFindResource(iconResourceKey) is ImageSource iconSrc)
+        {
+            var img = new Image
+            {
+                Source = iconSrc,
+                Width = 15,
+                Height = 15,
+                Margin = new Thickness(0, 0, 6, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+                Opacity = isMissing ? 0.55 : 1.0
+            };
+            RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
+            panel.Children.Add(img);
+        }
+
+        var txtPrimary = new TextBlock
+        {
+            Text = primaryText,
+            FontSize = 12,
+            FontWeight = isBold ? FontWeights.SemiBold : FontWeights.Normal,
+            Foreground = isMissing
+                ? new SolidColorBrush(Color.FromRgb(196, 43, 28))
+                : new SolidColorBrush(Color.FromRgb(22, 35, 52)),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        panel.Children.Add(txtPrimary);
+
+        if (!string.IsNullOrWhiteSpace(secondaryText))
+        {
+            panel.Children.Add(new TextBlock
+            {
+                Text = $" ({secondaryText})",
+                FontSize = 11,
+                Foreground = isMissing
+                    ? new SolidColorBrush(Color.FromRgb(196, 43, 28))
+                    : new SolidColorBrush(Color.FromRgb(115, 128, 145)),
+                VerticalAlignment = VerticalAlignment.Center
+            });
+        }
+
+        if (!string.IsNullOrWhiteSpace(badgeText))
+        {
+            Color bg = (Color)ColorConverter.ConvertFromString(badgeBgHex);
+            Color fg = (Color)ColorConverter.ConvertFromString(badgeFgHex);
+            var badge = new Border
+            {
+                Background = new SolidColorBrush(bg),
+                CornerRadius = new CornerRadius(7),
+                Padding = new Thickness(5, 0.5, 5, 1),
+                Margin = new Thickness(6, 0, 0, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = new TextBlock
+                {
+                    Text = badgeText,
+                    FontSize = 9.5,
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = new SolidColorBrush(fg),
+                    VerticalAlignment = VerticalAlignment.Center
+                }
+            };
+            panel.Children.Add(badge);
+        }
+
+        return panel;
     }
 
     private TreeViewItem? CreateProjectNode(VB6Project project, bool isStartup, string filter, ProjectExplorerMode mode)
     {
         bool hasFilter = !string.IsNullOrEmpty(filter);
         string fileName = Path.GetFileName(project.ProjectFilePath);
-        string title;
+        string? roleBadge = null;
+        string badgeBg = "#E6EEF8";
+        string badgeFg = "#1E4B85";
         string toolTipText;
 
         if (_currentProjectGroup != null)
         {
             if (isStartup)
             {
-                title = $"?? [Principal] {project.Name} ({fileName}) [Inicio / Proceso]";
-                toolTipText = $"Proyecto Principal (Inicio de ejecuciÃ³n)\nArchivo: {project.ProjectFilePath}\nTipo: {project.ProjectType}\nSe ejecuta como proceso principal del grupo.";
+                roleBadge = "PRINCIPAL";
+                badgeBg = "#DFF6DD";
+                badgeFg = "#0E700E";
+                toolTipText = $"Proyecto Principal (Inicio de ejecución)\nArchivo: {project.ProjectFilePath}\nTipo: {project.ProjectType}";
             }
             else
             {
-                title = $"?? [Secundario] {project.Name} ({fileName}) [Subproceso - {project.ProjectType}]";
-                toolTipText = $"Proyecto Secundario (Subproceso)\nArchivo: {project.ProjectFilePath}\nTipo: {project.ProjectType}\nSe ejecuta como subproceso / componente dependiente del proyecto principal.";
+                roleBadge = project.ProjectType.ToUpperInvariant();
+                toolTipText = $"Proyecto Secundario (Subproceso)\nArchivo: {project.ProjectFilePath}\nTipo: {project.ProjectType}";
             }
         }
         else
         {
-            title = $"?? {project.Name} ({fileName})";
-            toolTipText = $"Proyecto: {project.Name}\nArchivo: {project.ProjectFilePath}\nTipo: {project.ProjectType}";
+            roleBadge = project.ProjectType.ToUpperInvariant();
+            toolTipText = $"Proyecto: {project.Name}\nArchivo: {project.ProjectFilePath}\nTipo: {project.ProjectType}\nInicio: {project.Startup}";
         }
 
         var rootItem = new TreeViewItem
         {
-            Header = title,
+            Header = BuildTreeHeader(
+                "Icon_ProjectNode",
+                project.Name,
+                fileName,
+                badgeText: roleBadge,
+                badgeBgHex: badgeBg,
+                badgeFgHex: badgeFg,
+                isBold: true),
             IsExpanded = true,
-            FontWeight = isStartup ? FontWeights.Bold : FontWeights.SemiBold,
             ToolTip = toolTipText,
             Tag = project
         };
@@ -766,9 +906,9 @@ public partial class MainWindow : Window
         {
             var mnuSetStartup = new MenuItem
             {
-                Header = isStartup ? "? Proyecto Principal (Inicio)" : "Establecer como proyecto principal (Inicio)",
+                Header = isStartup ? "✓ Proyecto Principal (Inicio)" : "Establecer como proyecto principal (Inicio)",
                 IsEnabled = !isStartup,
-                FontWeight = isStartup ? FontWeights.Bold : FontWeights.Normal
+                FontWeight = isStartup ? FontWeights.SemiBold : FontWeights.Normal
             };
             mnuSetStartup.Click += (s, e) =>
             {
@@ -782,9 +922,38 @@ public partial class MainWindow : Window
             contextMenu.Items.Add(new Separator());
         }
 
+        var mnuAddForm = new MenuItem { Header = "Agregar Formulario...", Icon = CreateMenuIcon("Icon_FileForm") };
+        mnuAddForm.Click += (s, e) => { _currentProject = project; MenuNewForm_Click(s, e); };
+        contextMenu.Items.Add(mnuAddForm);
+
+        var mnuAddMod = new MenuItem { Header = "Agregar Módulo...", Icon = CreateMenuIcon("Icon_FileModule") };
+        mnuAddMod.Click += (s, e) => { _currentProject = project; MenuAddModule_Click(s, e); };
+        contextMenu.Items.Add(mnuAddMod);
+
+        var mnuAddCls = new MenuItem { Header = "Agregar Módulo de Clase...", Icon = CreateMenuIcon("Icon_FileClass") };
+        mnuAddCls.Click += (s, e) => { _currentProject = project; MenuAddClass_Click(s, e); };
+        contextMenu.Items.Add(mnuAddCls);
+
+        var mnuAddUc = new MenuItem { Header = "Agregar Control de Usuario...", Icon = CreateMenuIcon("Icon_FileUserControl") };
+        mnuAddUc.Click += (s, e) => { _currentProject = project; MenuAddUserControl_Click(s, e); };
+        contextMenu.Items.Add(mnuAddUc);
+
+        contextMenu.Items.Add(new Separator());
+
+        var mnuRefs = new MenuItem { Header = "Gestionar Referencias COM...", Icon = CreateMenuIcon("Icon_ReferenceLib") };
+        mnuRefs.Click += (s, e) => { _currentProject = project; ShowReferencesDialog(); };
+        contextMenu.Items.Add(mnuRefs);
+
+        var mnuComps = new MenuItem { Header = "Gestionar Componentes ActiveX...", Icon = CreateMenuIcon("Icon_ComponentOcx") };
+        mnuComps.Click += (s, e) => { _currentProject = project; ShowComponentsDialog(); };
+        contextMenu.Items.Add(mnuComps);
+
+        contextMenu.Items.Add(new Separator());
+
         var mnuExplore = new MenuItem
         {
-            Header = "Abrir carpeta en el explorador"
+            Header = "Abrir carpeta en el Explorador de Windows",
+            Icon = CreateMenuIcon("Icon_OpenProject")
         };
         mnuExplore.Click += (s, e) =>
         {
@@ -807,21 +976,27 @@ public partial class MainWindow : Window
 
         int totalMatches = 0;
 
-        void AddCategory(string headerTitle, IEnumerable<ProjectItem> items)
+        void AddCategory(string headerTitle, string folderIconKey, IEnumerable<ProjectItem> items, bool defaultExpanded = true)
         {
             var itemList = items.ToList();
             if (itemList.Count == 0) return;
 
             var folderItem = new TreeViewItem
             {
-                Header = $"{headerTitle} ({itemList.Count})",
-                IsExpanded = hasFilter,
-                FontWeight = FontWeights.SemiBold
+                Header = BuildTreeHeader(
+                    folderIconKey,
+                    headerTitle,
+                    badgeText: itemList.Count.ToString(),
+                    badgeBgHex: "#EEF2F7",
+                    badgeFgHex: "#475569",
+                    isBold: true),
+                IsExpanded = hasFilter || defaultExpanded
             };
 
             int folderMatches = 0;
             foreach (var item in itemList)
             {
+                item.ContainingProject ??= project;
                 var itemNode = CreateProjectItemNode(item, filter, mode);
                 if (itemNode != null)
                 {
@@ -837,36 +1012,75 @@ public partial class MainWindow : Window
             }
         }
 
-        AddCategory("?? Formularios", project.Forms);
-        AddCategory("?? MÃ³dulos", project.Modules);
-        AddCategory("?? MÃ³dulos de Clase", project.Classes);
-        AddCategory("??? Controles de Usuario", project.UserControls);
+        AddCategory("Formularios", "Icon_Folder", project.Forms, defaultExpanded: true);
+        AddCategory("Módulos", "Icon_Folder", project.Modules, defaultExpanded: true);
+        AddCategory("Módulos de Clase", "Icon_Folder", project.Classes, defaultExpanded: true);
+        AddCategory("Controles de Usuario", "Icon_Folder", project.UserControls, defaultExpanded: true);
+        AddCategory("Páginas de Propiedades", "Icon_Folder", project.PropertyPages, defaultExpanded: false);
+        AddCategory("Componentes ActiveX", "Icon_ComponentOcx", project.ActiveXControls, defaultExpanded: false);
 
-        // Referencias
-        if (project.References.Any())
+        // Referencias / Librerías COM
+        if (project.References.Count > 0)
         {
             var matchingRefs = project.References
-                .Where(r => !hasFilter || r.DisplayTitle.Contains(filter, StringComparison.OrdinalIgnoreCase))
+                .Where(r => !hasFilter ||
+                            r.DisplayTitle.Contains(filter, StringComparison.OrdinalIgnoreCase) ||
+                            (!string.IsNullOrEmpty(r.FilePath) && Path.GetFileName(r.FilePath).Contains(filter, StringComparison.OrdinalIgnoreCase)))
                 .ToList();
 
             if (matchingRefs.Count > 0)
             {
                 var refFolder = new TreeViewItem
                 {
-                    Header = $"?? Referencias ({project.References.Count})",
-                    IsExpanded = false,
-                    FontWeight = FontWeights.Normal
+                    Header = BuildTreeHeader(
+                        "Icon_ReferenceLib",
+                        "Referencias y Librerías",
+                        badgeText: project.References.Count.ToString(),
+                        badgeBgHex: "#EEF2F7",
+                        badgeFgHex: "#475569",
+                        isBold: true),
+                    IsExpanded = hasFilter
                 };
+
+                var refFolderMenu = new ContextMenu();
+                var mnuEditRefs = new MenuItem { Header = "Agregar o Editar Referencias...", Icon = CreateMenuIcon("Icon_ReferenceLib") };
+                mnuEditRefs.Click += (_, _) => { _currentProject = project; ShowReferencesDialog(); };
+                refFolderMenu.Items.Add(mnuEditRefs);
+                refFolder.ContextMenu = refFolderMenu;
 
                 foreach (var r in matchingRefs)
                 {
-                    refFolder.Items.Add(new TreeViewItem
+                    r.ContainingProject = project;
+                    string? refFileName = !string.IsNullOrWhiteSpace(r.FilePath) ? Path.GetFileName(r.FilePath) : null;
+                    bool refExists = string.IsNullOrWhiteSpace(r.FilePath) || File.Exists(r.FilePath);
+
+                    var refNode = new TreeViewItem
                     {
-                        Header = $"â€¢ {r.DisplayTitle}",
-                        Foreground = Brushes.Gray,
-                        FontWeight = FontWeights.Normal
-                    });
+                        Header = BuildTreeHeader(
+                            "Icon_ReferenceLib",
+                            r.DisplayTitle,
+                            refFileName,
+                            badgeText: r.IsCoreRuntimeReference ? "BASE" : (!refExists ? "FALTA" : null),
+                            badgeBgHex: !refExists ? "#FDE7E9" : "#EEF2F7",
+                            badgeFgHex: !refExists ? "#C42B1C" : "#5A6B7C",
+                            isMissing: !refExists),
+                        Tag = r,
+                        ToolTip = $"{r.DisplayTitle}\nVersión: {r.MajorVersion}.{r.MinorVersion}\nGUID: {r.Guid}\nArchivo: {r.FilePath}"
+                    };
+
+                    var refMenu = new ContextMenu();
+                    var miRemoveRef = new MenuItem
+                    {
+                        Header = $"Quitar referencia '{r.DisplayTitle}' del proyecto...",
+                        Icon = CreateMenuIcon("Icon_DeleteItem")
+                    };
+                    miRemoveRef.Click += (_, _) => RemoveProjectReferenceWithConfirmation(r, project);
+                    refMenu.Items.Add(miRemoveRef);
+                    refNode.ContextMenu = refMenu;
+
+                    refFolder.Items.Add(refNode);
                 }
+
                 rootItem.Items.Add(refFolder);
                 totalMatches += matchingRefs.Count;
             }
@@ -883,33 +1097,74 @@ public partial class MainWindow : Window
     private TreeViewItem? CreateProjectItemNode(ProjectItem item, string filter, ProjectExplorerMode mode)
     {
         bool hasFilter = !string.IsNullOrEmpty(filter);
-        bool fileMatches = !hasFilter || item.DisplayTitle.Contains(filter, StringComparison.OrdinalIgnoreCase);
+        bool fileMatches = !hasFilter ||
+                           item.DisplayTitle.Contains(filter, StringComparison.OrdinalIgnoreCase) ||
+                           (!string.IsNullOrEmpty(item.RelativePath) && item.RelativePath.Contains(filter, StringComparison.OrdinalIgnoreCase));
+
+        string iconKey = item.Type switch
+        {
+            ProjectItemType.Form => "Icon_FileForm",
+            ProjectItemType.Module => "Icon_FileModule",
+            ProjectItemType.Class => "Icon_FileClass",
+            ProjectItemType.UserControl => "Icon_FileUserControl",
+            ProjectItemType.PropertyPage => "Icon_FilePropertyPage",
+            ProjectItemType.ActiveXControl => "Icon_ComponentOcx",
+            ProjectItemType.Reference => "Icon_ReferenceLib",
+            _ => "Icon_FileGeneric"
+        };
+
+        var ownerProject = item.ContainingProject ?? _currentProject;
+        bool isStartupForm = ownerProject != null && ownerProject.IsStartupForm(item);
+
+        string primaryLabel = !string.IsNullOrWhiteSpace(item.Name)
+            ? item.Name
+            : Path.GetFileName(item.RelativePath);
+        string? secondaryLabel = Path.GetFileName(item.RelativePath);
+        if (string.Equals(primaryLabel, secondaryLabel, StringComparison.OrdinalIgnoreCase))
+        {
+            secondaryLabel = null;
+        }
+
+        string? badge = !item.FileExists
+            ? "NO ENCONTRADO"
+            : (isStartupForm ? "INICIO" : null);
+        string badgeBg = !item.FileExists ? "#FDE7E9" : "#DFF6DD";
+        string badgeFg = !item.FileExists ? "#C42B1C" : "#0E700E";
 
         var node = new TreeViewItem
         {
-            Header = $"{item.DisplayIcon} {item.DisplayTitle}" + (!item.FileExists ? " (No encontrado)" : ""),
+            Header = BuildTreeHeader(
+                iconKey,
+                primaryLabel,
+                secondaryLabel,
+                badgeText: badge,
+                badgeBgHex: badgeBg,
+                badgeFgHex: badgeFg,
+                isBold: isStartupForm,
+                isMissing: !item.FileExists),
             Tag = item,
-            FontWeight = FontWeights.Normal,
             IsExpanded = hasFilter
         };
 
+        node.ContextMenu = BuildProjectItemContextMenu(item);
+
         if (!item.FileExists)
         {
-            node.Foreground = Brushes.Crimson;
-            node.ToolTip = $"El archivo no fue encontrado en: {item.AbsolutePath}";
+            node.ToolTip = $"El archivo no fue encontrado en: {item.AbsolutePath}\nClic derecho -> Quitar del proyecto.";
             return fileMatches ? node : null;
         }
 
-        node.ToolTip = item.AbsolutePath;
+        node.ToolTip = item.Type == ProjectItemType.ActiveXControl
+            ? $"Componente ActiveX: {item.DisplayTitle}\nGUID: {item.Guid}\nRuta: {item.AbsolutePath}"
+            : item.AbsolutePath;
 
-        // Si estamos en modo Avanzado y es un archivo de cÃ³digo editable, parsear miembros
+        // Si estamos en modo Avanzado y es un archivo de código editable, parsear miembros
         if (mode == ProjectExplorerMode.Advanced && item.IsEditable)
         {
             List<CodeMemberSymbol> members = [];
             try
             {
                 string text = "";
-                // Si estÃ¡ abierto en un tab, usar el texto en vivo
                 foreach (var tabObj in DocumentsTabControl.Items)
                 {
                     if (tabObj is EditorTabItem openTab &&
@@ -944,10 +1199,9 @@ public partial class MainWindow : Window
                     matchingMembers++;
                     var memberNode = new TreeViewItem
                     {
-                        Header = member.DisplayText,
+                        Header = BuildTreeHeader("Icon_CodeMember", member.DisplayText),
                         Tag = member,
-                        FontWeight = FontWeights.Normal,
-                        ToolTip = $"{member.DisplayText}\nLÃ­nea {member.LineNumber}\n{member.SourceFilePath}"
+                        ToolTip = $"{member.DisplayText}\nLínea {member.LineNumber}\n{member.SourceFilePath}"
                     };
                     node.Items.Add(memberNode);
                 }
@@ -972,6 +1226,114 @@ public partial class MainWindow : Window
 
         return node;
     }
+
+    private ContextMenu BuildProjectItemContextMenu(ProjectItem item)
+    {
+        var cm = new ContextMenu();
+        var proj = item.ContainingProject ?? _currentProject;
+
+        if (item.Type is ProjectItemType.Form or ProjectItemType.UserControl or ProjectItemType.PropertyPage)
+        {
+            var miDesigner = new MenuItem
+            {
+                Header = "Ver Objeto / Diseñador",
+                InputGestureText = "Shift+F7",
+                Icon = CreateMenuIcon("Icon_ViewObject"),
+                IsEnabled = item.FileExists
+            };
+            miDesigner.Click += (_, _) =>
+            {
+                var tab = OpenFile(item.AbsolutePath);
+                tab?.SwitchToDesignerView();
+            };
+            cm.Items.Add(miDesigner);
+        }
+
+        if (item.IsEditable)
+        {
+            var miCode = new MenuItem
+            {
+                Header = "Ver Código",
+                InputGestureText = "F7",
+                Icon = CreateMenuIcon("Icon_ViewCode"),
+                IsEnabled = item.FileExists
+            };
+            miCode.Click += (_, _) =>
+            {
+                var tab = OpenFile(item.AbsolutePath);
+                tab?.SwitchToCodeView();
+            };
+            cm.Items.Add(miCode);
+        }
+
+        if (item.Type == ProjectItemType.Form && proj != null)
+        {
+            bool isStart = proj.IsStartupForm(item);
+            var miSetStart = new MenuItem
+            {
+                Header = isStart ? "✓ Formulario de Inicio del Proyecto" : $"Establecer '{item.Name}' como Formulario de Inicio",
+                IsEnabled = !isStart
+            };
+            miSetStart.Click += (_, _) =>
+            {
+                proj.SetStartupObject(item.Name);
+                RefreshProjectTree();
+                SetStatusMessage($"'{item.Name}' establecido como objeto de inicio de '{proj.Name}'.");
+            };
+            cm.Items.Add(new Separator());
+            cm.Items.Add(miSetStart);
+        }
+
+        if (!string.IsNullOrWhiteSpace(item.AbsolutePath) && File.Exists(item.AbsolutePath))
+        {
+            cm.Items.Add(new Separator());
+            var miReveal = new MenuItem
+            {
+                Header = "Mostrar archivo en el Explorador de Windows",
+                Icon = CreateMenuIcon("Icon_OpenFile")
+            };
+            miReveal.Click += (_, _) =>
+            {
+                try
+                {
+                    Process.Start(new ProcessStartInfo
+                    {
+                        FileName = "explorer.exe",
+                        Arguments = $"/select,\"{item.AbsolutePath}\"",
+                        UseShellExecute = true
+                    });
+                }
+                catch { }
+            };
+            cm.Items.Add(miReveal);
+        }
+
+        cm.Items.Add(new Separator());
+        string itemTypeName = GetFriendlyItemTypeName(item.Type);
+        string displayName = !string.IsNullOrWhiteSpace(item.Name) ? item.Name : Path.GetFileName(item.RelativePath);
+        var miRemove = new MenuItem
+        {
+            Header = $"Quitar {itemTypeName} '{displayName}' del Proyecto...",
+            InputGestureText = "Supr",
+            Icon = CreateMenuIcon("Icon_DeleteItem")
+        };
+        miRemove.Click += (_, _) => RemoveProjectItemWithConfirmation(item, proj);
+        cm.Items.Add(miRemove);
+
+        return cm;
+    }
+
+    private static string GetFriendlyItemTypeName(ProjectItemType type) => type switch
+    {
+        ProjectItemType.Form => "formulario",
+        ProjectItemType.Module => "módulo",
+        ProjectItemType.Class => "clase",
+        ProjectItemType.UserControl => "control de usuario",
+        ProjectItemType.PropertyPage => "página de propiedades",
+        ProjectItemType.ActiveXControl => "componente ActiveX",
+        ProjectItemType.Reference => "referencia",
+        _ => "elemento"
+    };
 
     private void ProjectTreeView_MouseDoubleClick(object sender, MouseButtonEventArgs e)
     {
@@ -1031,7 +1393,462 @@ public partial class MainWindow : Window
                 _currentProject = pItem.ContainingProject;
                 UpdateMakeExeMenuState();
             }
+            else if (item.Tag is ProjectReference pRef && pRef.ContainingProject != null)
+            {
+                _currentProject = pRef.ContainingProject;
+                UpdateMakeExeMenuState();
+            }
         }
+
+        UpdateRemoveProjectItemUIState();
+    }
+
+    private void ProjectTreeView_PreviewMouseRightButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        DependencyObject? cur = e.OriginalSource as DependencyObject;
+        while (cur != null && cur is not TreeViewItem)
+        {
+            cur = VisualTreeHelper.GetParent(cur);
+        }
+
+        if (cur is TreeViewItem tvi)
+        {
+            tvi.IsSelected = true;
+            tvi.Focus();
+        }
+    }
+
+    private void ProjectTreeView_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Delete && Keyboard.Modifiers == ModifierKeys.None)
+        {
+            if (TryRemoveSelectedExplorerElement())
+            {
+                e.Handled = true;
+            }
+        }
+    }
+
+    private void BtnExpandAllExplorer_Click(object sender, RoutedEventArgs e)
+    {
+        SetTreeItemsExpanded(ProjectTreeView.Items, expandAll: true, isRootLevel: true);
+    }
+
+    private void BtnCollapseAllExplorer_Click(object sender, RoutedEventArgs e)
+    {
+        SetTreeItemsExpanded(ProjectTreeView.Items, expandAll: false, isRootLevel: true);
+    }
+
+    private static void SetTreeItemsExpanded(ItemCollection items, bool expandAll, bool isRootLevel)
+    {
+        foreach (var obj in items)
+        {
+            if (obj is not TreeViewItem tvi) continue;
+            if (expandAll)
+            {
+                tvi.IsExpanded = true;
+                SetTreeItemsExpanded(tvi.Items, true, false);
+            }
+            else
+            {
+                bool keepOpen = isRootLevel || tvi.Tag is VB6ProjectGroup;
+                tvi.IsExpanded = keepOpen;
+                SetTreeItemsExpanded(tvi.Items, false, tvi.Tag is VB6ProjectGroup);
+            }
+        }
+    }
+
+    private (ProjectItem? Item, ProjectReference? Reference, VB6Project? Project) ResolveRemovableTarget()
+    {
+        if (ProjectTreeView?.SelectedItem is TreeViewItem selNode)
+        {
+            if (selNode.Tag is ProjectItem pi)
+            {
+                return (pi, null, pi.ContainingProject ?? _currentProject);
+            }
+
+            if (selNode.Tag is ProjectReference pr)
+            {
+                return (null, pr, pr.ContainingProject ?? _currentProject);
+            }
+        }
+
+        if (ActiveTab != null && _currentProject != null && !string.IsNullOrWhiteSpace(ActiveTab.Document.FilePath))
+        {
+            string activeFull = Path.GetFullPath(ActiveTab.Document.FilePath);
+            var matched = _currentProject.Items.FirstOrDefault(i =>
+                i.IsEditable &&
+                !string.IsNullOrWhiteSpace(i.AbsolutePath) &&
+                string.Equals(Path.GetFullPath(i.AbsolutePath), activeFull, StringComparison.OrdinalIgnoreCase));
+
+            if (matched != null)
+            {
+                return (matched, null, _currentProject);
+            }
+        }
+
+        return (null, null, _currentProject);
+    }
+
+    private void UpdateRemoveProjectItemUIState()
+    {
+        if (MenuRemoveSelectedProjectItem == null || BtnRemoveExplorerItem == null)
+            return;
+
+        var (item, reference, _) = ResolveRemovableTarget();
+        if (item != null)
+        {
+            string label = !string.IsNullOrWhiteSpace(item.Name) ? item.Name : Path.GetFileName(item.RelativePath);
+            string kind = GetFriendlyItemTypeName(item.Type);
+            MenuRemoveSelectedProjectItem.Header = $"_Quitar {kind} '{label}' del Proyecto...";
+            MenuRemoveSelectedProjectItem.IsEnabled = true;
+
+            if (ProjectTreeView?.SelectedItem is TreeViewItem tvi && ReferenceEquals(tvi.Tag, item))
+            {
+                BtnRemoveExplorerItem.IsEnabled = true;
+                BtnRemoveExplorerItem.Opacity = 1.0;
+                BtnRemoveExplorerItem.ToolTip = $"Quitar {kind} '{label}' del proyecto (Supr)";
+            }
+            else
+            {
+                BtnRemoveExplorerItem.IsEnabled = false;
+                BtnRemoveExplorerItem.Opacity = 0.45;
+                BtnRemoveExplorerItem.ToolTip = "Selecciona un elemento en el Explorador de Proyectos para quitarlo (Supr)";
+            }
+        }
+        else if (reference != null)
+        {
+            MenuRemoveSelectedProjectItem.Header = $"_Quitar referencia '{reference.DisplayTitle}' del Proyecto...";
+            MenuRemoveSelectedProjectItem.IsEnabled = true;
+            BtnRemoveExplorerItem.IsEnabled = true;
+            BtnRemoveExplorerItem.Opacity = 1.0;
+            BtnRemoveExplorerItem.ToolTip = $"Quitar referencia '{reference.DisplayTitle}' del proyecto (Supr)";
+        }
+        else
+        {
+            MenuRemoveSelectedProjectItem.Header = "_Quitar elemento seleccionado del proyecto...";
+            MenuRemoveSelectedProjectItem.IsEnabled = false;
+            BtnRemoveExplorerItem.IsEnabled = false;
+            BtnRemoveExplorerItem.Opacity = 0.45;
+            BtnRemoveExplorerItem.ToolTip = "Selecciona un formulario, módulo, clase, control o referencia para quitarlo (Supr)";
+        }
+    }
+
+    private void MenuProjectRoot_SubmenuOpened(object sender, RoutedEventArgs e)
+    {
+        UpdateRemoveProjectItemUIState();
+        RebuildRemoveProjectElementsSubmenu();
+    }
+
+    private void RebuildRemoveProjectElementsSubmenu()
+    {
+        if (MenuRemoveProjectElementsSubmenu == null) return;
+        MenuRemoveProjectElementsSubmenu.Items.Clear();
+
+        var project = _currentProject;
+        if (project == null)
+        {
+            MenuRemoveProjectElementsSubmenu.Items.Add(new MenuItem { Header = "(Ningún proyecto abierto)", IsEnabled = false });
+            MenuRemoveProjectElementsSubmenu.IsEnabled = false;
+            return;
+        }
+
+        MenuRemoveProjectElementsSubmenu.IsEnabled = true;
+        int addedGroups = 0;
+
+        void AddRemovalSubGroup(string groupHeader, string iconKey, IEnumerable<ProjectItem> items)
+        {
+            var list = items.ToList();
+            if (list.Count == 0) return;
+
+            var groupMi = new MenuItem
+            {
+                Header = $"{groupHeader} ({list.Count})",
+                Icon = CreateMenuIcon(iconKey)
+            };
+
+            foreach (var it in list)
+            {
+                var itemMi = new MenuItem
+                {
+                    Header = $"Quitar {it.DisplayTitle}...",
+                    Icon = CreateMenuIcon("Icon_DeleteItem")
+                };
+                itemMi.Click += (_, _) => RemoveProjectItemWithConfirmation(it, project);
+                groupMi.Items.Add(itemMi);
+            }
+
+            MenuRemoveProjectElementsSubmenu.Items.Add(groupMi);
+            addedGroups++;
+        }
+
+        AddRemovalSubGroup("Formularios", "Icon_FileForm", project.Forms);
+        AddRemovalSubGroup("Módulos", "Icon_FileModule", project.Modules);
+        AddRemovalSubGroup("Módulos de Clase", "Icon_FileClass", project.Classes);
+        AddRemovalSubGroup("Controles de Usuario", "Icon_FileUserControl", project.UserControls);
+        AddRemovalSubGroup("Páginas de Propiedades", "Icon_FilePropertyPage", project.PropertyPages);
+        AddRemovalSubGroup("Componentes ActiveX (.ocx)", "Icon_ComponentOcx", project.ActiveXControls);
+
+        if (project.References.Count > 0)
+        {
+            var refsMi = new MenuItem
+            {
+                Header = $"Referencias / Librerías ({project.References.Count})",
+                Icon = CreateMenuIcon("Icon_ReferenceLib")
+            };
+
+            foreach (var r in project.References.ToList())
+            {
+                var refItemMi = new MenuItem
+                {
+                    Header = $"Quitar {r.DisplayTitle}...",
+                    Icon = CreateMenuIcon("Icon_DeleteItem")
+                };
+                refItemMi.Click += (_, _) => RemoveProjectReferenceWithConfirmation(r, project);
+                refsMi.Items.Add(refItemMi);
+            }
+
+            MenuRemoveProjectElementsSubmenu.Items.Add(refsMi);
+            addedGroups++;
+        }
+
+        if (addedGroups == 0)
+        {
+            MenuRemoveProjectElementsSubmenu.Items.Add(new MenuItem { Header = "(El proyecto no contiene elementos removibles)", IsEnabled = false });
+        }
+    }
+
+    private void MenuRemoveSelectedProjectItem_Click(object sender, RoutedEventArgs e)
+    {
+        TryRemoveSelectedExplorerElement();
+    }
+
+    private bool TryRemoveSelectedExplorerElement()
+    {
+        var (item, reference, project) = ResolveRemovableTarget();
+        if (project == null) return false;
+
+        if (item != null)
+        {
+            RemoveProjectItemWithConfirmation(item, project);
+            return true;
+        }
+
+        if (reference != null)
+        {
+            RemoveProjectReferenceWithConfirmation(reference, project);
+            return true;
+        }
+
+        return false;
+    }
+
+    private void RemoveProjectItemWithConfirmation(ProjectItem item, VB6Project? project)
+    {
+        project ??= item.ContainingProject ?? _currentProject;
+        if (project == null) return;
+
+        string kind = GetFriendlyItemTypeName(item.Type);
+        string displayName = !string.IsNullOrWhiteSpace(item.Name) ? item.Name : Path.GetFileName(item.RelativePath);
+
+        if (item.Type == ProjectItemType.ActiveXControl)
+        {
+            var confirmOcx = MessageBox.Show(
+                $"¿Deseas quitar el componente ActiveX '{displayName}' ({Path.GetFileName(item.RelativePath)}) del proyecto '{project.Name}'?",
+                "Quitar Componente ActiveX",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Question);
+
+            if (confirmOcx != MessageBoxResult.Yes) return;
+
+            VbControlMemberCatalog.UnregisterOcxLibrary(item.Name);
+            if (!string.IsNullOrEmpty(item.AbsolutePath)) VbControlMemberCatalog.UnregisterOcxLibrary(item.AbsolutePath);
+            if (!string.IsNullOrEmpty(item.Guid)) VbControlMemberCatalog.UnregisterOcxLibrary(item.Guid);
+
+            ControlToolboxRegistry.UnregisterOcxTools(item.Name);
+            if (!string.IsNullOrEmpty(item.RelativePath))
+            {
+                ControlToolboxRegistry.UnregisterOcxTools(Path.GetFileNameWithoutExtension(item.RelativePath));
+            }
+
+            project.RemoveProjectItem(item);
+            MainToolboxPanel.ReloadTools();
+            RefreshProjectTree();
+            SetStatusMessage($"Componente ActiveX '{displayName}' quitado del proyecto '{project.Name}'.");
+            return;
+        }
+
+        bool deleteFromDisk = false;
+        if (item.IsEditable && item.FileExists && !string.IsNullOrWhiteSpace(item.AbsolutePath))
+        {
+            var promptWin = new Window
+            {
+                Title = "Quitar Elemento del Proyecto",
+                Width = 450,
+                SizeToContent = SizeToContent.Height,
+                WindowStartupLocation = WindowStartupLocation.CenterOwner,
+                ResizeMode = ResizeMode.NoResize,
+                WindowStyle = WindowStyle.SingleBorderWindow,
+                Owner = this,
+                Background = new SolidColorBrush(Color.FromRgb(248, 250, 252))
+            };
+
+            var rootStack = new StackPanel { Margin = new Thickness(16, 14, 16, 14) };
+            rootStack.Children.Add(new TextBlock
+            {
+                Text = $"¿Deseas quitar el {kind} '{displayName}' del proyecto '{project.Name}'?",
+                FontWeight = FontWeights.SemiBold,
+                FontSize = 13,
+                Foreground = new SolidColorBrush(Color.FromRgb(16, 42, 69)),
+                TextWrapping = TextWrapping.Wrap
+            });
+            rootStack.Children.Add(new TextBlock
+            {
+                Text = item.AbsolutePath,
+                FontSize = 11,
+                Foreground = new SolidColorBrush(Color.FromRgb(100, 116, 139)),
+                Margin = new Thickness(0, 4, 0, 12),
+                TextTrimming = TextTrimming.CharacterEllipsis
+            });
+
+            var chkDeleteDisk = new CheckBox
+            {
+                Content = "Eliminar permanentemente el archivo físico del disco (y su binario .frx/.ctx si existe)",
+                FontSize = 11.5,
+                Foreground = new SolidColorBrush(Color.FromRgb(180, 35, 24)),
+                Margin = new Thickness(0, 0, 0, 14)
+            };
+            rootStack.Children.Add(chkDeleteDisk);
+
+            var btnRow = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                HorizontalAlignment = HorizontalAlignment.Right
+            };
+            var btnAccept = new Button
+            {
+                Content = "Quitar del Proyecto",
+                Width = 140,
+                Height = 28,
+                Margin = new Thickness(0, 0, 8, 0),
+                IsDefault = true
+            };
+            var btnCancel = new Button
+            {
+                Content = "Cancelar",
+                Width = 90,
+                Height = 28,
+                IsCancel = true
+            };
+
+            btnAccept.Click += (_, _) => { promptWin.DialogResult = true; };
+            btnRow.Children.Add(btnAccept);
+            btnRow.Children.Add(btnCancel);
+            rootStack.Children.Add(btnRow);
+            promptWin.Content = rootStack;
+
+            if (promptWin.ShowDialog() != true) return;
+            deleteFromDisk = chkDeleteDisk.IsChecked == true;
+        }
+        else
+        {
+            var res = MessageBox.Show(
+                $"¿Deseas quitar el {kind} '{displayName}' del proyecto '{project.Name}'?",
+                "Quitar del Proyecto",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Question);
+            if (res != MessageBoxResult.Yes) return;
+        }
+
+        if (!string.IsNullOrWhiteSpace(item.AbsolutePath))
+        {
+            var openTab = DocumentsTabControl.Items
+                .OfType<EditorTabItem>()
+                .FirstOrDefault(t => string.Equals(Path.GetFullPath(t.Document.FilePath), Path.GetFullPath(item.AbsolutePath), StringComparison.OrdinalIgnoreCase));
+
+            if (openTab != null)
+            {
+                if (deleteFromDisk)
+                {
+                    openTab.Document.IsDirty = false;
+                }
+                if (!CloseTab(openTab))
+                {
+                    return;
+                }
+            }
+        }
+
+        project.RemoveProjectItem(item);
+
+        if (item.Type == ProjectItemType.UserControl)
+        {
+            ControlToolboxRegistry.UnregisterUserControlTools();
+            if (_currentProjectGroup != null)
+                ControlToolboxRegistry.RegisterUserControlTools(_currentProjectGroup);
+            else
+                ControlToolboxRegistry.RegisterUserControlTools(project);
+            MainToolboxPanel.ReloadTools();
+        }
+
+        if (deleteFromDisk && !string.IsNullOrWhiteSpace(item.AbsolutePath))
+        {
+            try
+            {
+                if (File.Exists(item.AbsolutePath))
+                {
+                    File.Delete(item.AbsolutePath);
+                }
+
+                string ext = Path.GetExtension(item.AbsolutePath);
+                string? companionBinary = ext.ToLowerInvariant() switch
+                {
+                    ".frm" => Path.ChangeExtension(item.AbsolutePath, ".frx"),
+                    ".ctl" => Path.ChangeExtension(item.AbsolutePath, ".ctx"),
+                    ".pag" => Path.ChangeExtension(item.AbsolutePath, ".pgx"),
+                    ".dob" => Path.ChangeExtension(item.AbsolutePath, ".dox"),
+                    _ => null
+                };
+
+                if (!string.IsNullOrEmpty(companionBinary) && File.Exists(companionBinary))
+                {
+                    File.Delete(companionBinary);
+                }
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Warn($"Se quitó '{displayName}' del .vbp, pero no se pudo eliminar el archivo físico: {ex.Message}");
+                MessageBox.Show($"El elemento se quitó del proyecto, pero ocurrió un error al borrar el archivo del disco:\n\n{ex.Message}",
+                    "Aviso", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+        }
+
+        RefreshProjectTree();
+        SetStatusMessage(deleteFromDisk
+            ? $"Se quitó '{displayName}' del proyecto '{project.Name}' y se eliminó del disco."
+            : $"Se quitó '{displayName}' del proyecto '{project.Name}'.");
+    }
+
+    private void RemoveProjectReferenceWithConfirmation(ProjectReference reference, VB6Project? project)
+    {
+        project ??= reference.ContainingProject ?? _currentProject;
+        if (project == null) return;
+
+        string warningExtra = reference.IsCoreRuntimeReference
+            ? "\n\nADVERTENCIA: Esta es una biblioteca base del entorno de ejecución VB6 (stdole2 / VBA). Quitarla puede afectar el tipado básico."
+            : string.Empty;
+
+        var res = MessageBox.Show(
+            $"¿Deseas quitar la referencia / librería '{reference.DisplayTitle}' del proyecto '{project.Name}'?{warningExtra}",
+            "Quitar Referencia del Proyecto",
+            MessageBoxButton.YesNo,
+            reference.IsCoreRuntimeReference ? MessageBoxImage.Warning : MessageBoxImage.Question);
+
+        if (res != MessageBoxResult.Yes) return;
+
+        project.RemoveProjectReference(reference);
+        RefreshProjectTree();
+        SetStatusMessage($"Referencia '{reference.DisplayTitle}' quitada del proyecto '{project.Name}'.");
     }
 
     private void UpdateExplorerModeUI()
@@ -1065,6 +1882,10 @@ public partial class MainWindow : Window
     {
         string filter = TxtProjectSearch.Text.Trim();
         BtnClearSearch.Visibility = string.IsNullOrEmpty(filter) ? Visibility.Collapsed : Visibility.Visible;
+        if (TxtProjectSearchPlaceholder != null)
+        {
+            TxtProjectSearchPlaceholder.Visibility = string.IsNullOrEmpty(TxtProjectSearch.Text) ? Visibility.Visible : Visibility.Collapsed;
+        }
         RefreshProjectTree();
     }
 
@@ -1190,13 +2011,20 @@ public partial class MainWindow : Window
                 _ => "VB6"
             };
 
+            string defaultExt = projType switch
+            {
+                Dialogs.NewProjectType.ActiveXControl => ".ocx",
+                Dialogs.NewProjectType.ActiveXDll => ".dll",
+                _ => ".exe"
+            };
+
             string vbpContent =
                 $"Type={typeStr}\r\n" +
                 $"{itemEntry}\r\n" +
                 $"Startup=\"{startupObject}\"\r\n" +
                 $"Name=\"{projectName}\"\r\n" +
                 $"Title=\"{projectName}\"\r\n" +
-                $"ExeName32=\"{projectName}.exe\"\r\n" +
+                $"ExeName32=\"{projectName}{defaultExt}\"\r\n" +
                 $"LanguageDialect=\"{dialectStr}\"\r\n" +
                 "Command32=\"\"\r\n" +
                 "CompatibleMode=\"0\"\r\n" +
@@ -2026,49 +2854,46 @@ public partial class MainWindow : Window
 
     private void MenuMakeExe_Click(object sender, RoutedEventArgs e)
     {
-        if (_currentProject == null)
+        var targetProject = _currentProjectGroup?.PrimaryProject ?? _currentProject;
+        if (targetProject == null)
         {
-            MessageBox.Show("No hay ningÃºn proyecto activo cargado para generar el ejecutable.\n\nPor favor abra o cree un proyecto primero.", "Generar Ejecutable", MessageBoxButton.OK, MessageBoxImage.Information);
+            MessageBox.Show("No hay ningún proyecto activo cargado para compilar.\n\nPor favor abra o cree un proyecto primero.", "Compilar Proyecto (vb7c)", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
 
-        var dlg = new MakeProjectExeDialog(_currentProject)
+        // Guardar automáticamente pestañas abiertas modificadas para que vb7c.exe compile el código más reciente en disco
+        foreach (var item in DocumentsTabControl.Items)
+        {
+            if (item is EditorTabItem tab && tab.Document.IsDirty && !string.IsNullOrWhiteSpace(tab.Document.FilePath))
+            {
+                try
+                {
+                    tab.Save(_settings.CreateBackupBeforeSave);
+                }
+                catch (Exception ex)
+                {
+                    AppLogger.Warn($"No se pudo guardar automáticamente {tab.Document.FilePath} antes de compilar: {ex.Message}");
+                }
+            }
+        }
+
+        var dlg = new MakeProjectExeDialog(targetProject)
         {
             Owner = this
         };
 
-        if (dlg.ShowDialog() == true && dlg.CompileResult != null)
+        if (dlg.ShowDialog() == true && dlg.Vb7cResults.Count > 0)
         {
-            var res = dlg.CompileResult;
-            SetStatusMessage($"Ejecutable '{Path.GetFileName(res.OutputExePath)}' generado exitosamente ({res.OutputSizeBytes:N0} bytes).");
-            AppLogger.Info($"CompilaciÃ³n nativa x32 exitosa: {res.OutputExePath} ({res.OutputSizeBytes} bytes)");
-
-            var ask = MessageBox.Show(
-                $"El ejecutable nativo PE32 fue generado exitosamente:\n\n{res.OutputExePath}\nTamaÃ±o: {res.OutputSizeBytes:N0} bytes\nEnlace: msvbvm60.dll!ThunRTMain\n\nÂ¿Desea abrir la carpeta contenedora?",
-                "CompilaciÃ³n Exitosa",
-                MessageBoxButton.YesNo,
-                MessageBoxImage.Information);
-
-            if (ask == MessageBoxResult.Yes)
+            string summary = string.Join(" | ", dlg.Vb7cResults.Select(r =>
             {
-                try
-                {
-                    string? dir = Path.GetDirectoryName(res.OutputExePath);
-                    if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir))
-                    {
-                        Process.Start(new ProcessStartInfo
-                        {
-                            FileName = "explorer.exe",
-                            Arguments = $"/select,\"{res.OutputExePath}\"",
-                            UseShellExecute = true
-                        });
-                    }
-                }
-                catch (Exception ex)
-                {
-                    AppLogger.Warn($"No se pudo abrir el explorador para {res.OutputExePath}: {ex.Message}");
-                }
-            }
+                string arch = r.Target == ProjectModel.Compilation.Vb7cTargetArchitecture.Win32 ? "x32" : "x64";
+                return string.IsNullOrWhiteSpace(r.OutputPath)
+                    ? $"{arch}: verificación OK"
+                    : $"{arch}: {Path.GetFileName(r.OutputPath)} ({r.OutputSizeBytes:N0} bytes)";
+            }));
+
+            SetStatusMessage($"Compilación vb7c completada — {summary}");
+            AppLogger.Info($"Compilación vb7c exitosa para '{targetProject.Name}': {summary}");
         }
     }
 
@@ -2280,6 +3105,123 @@ public partial class MainWindow : Window
     {
         RowProperties.Height = MenuToggleProperties.IsChecked ? new GridLength(_settings.PropertiesHeight) : new GridLength(0);
         RowPropertiesSplitter.Height = MenuToggleProperties.IsChecked ? new GridLength(4) : new GridLength(0);
+    }
+
+    private void MenuToggleCodeMap_Click(object sender, RoutedEventArgs e)
+    {
+        SetCodeMapVisibility(MenuToggleCodeMap.IsChecked);
+    }
+
+    private void BtnToolbarCodeMap_Click(object sender, RoutedEventArgs e)
+    {
+        SetCodeMapVisibility(BtnToolbarCodeMap.IsChecked == true);
+    }
+
+    private void SetCodeMapVisibility(bool isVisible)
+    {
+        _settings.ShowCodeMap = isVisible;
+
+        if (!isVisible && _floatingCodeMapWindow != null)
+        {
+            var win = _floatingCodeMapWindow;
+            _floatingCodeMapWindow = null;
+            try { win.Close(); } catch { }
+        }
+
+        bool showDocked = isVisible && _floatingCodeMapWindow == null;
+        double width = _settings.CodeMapWidth > 80 ? _settings.CodeMapWidth : 165.0;
+
+        if (ColCodeMap != null && ColCodeMapSplitter != null && BorderDockedCodeMap != null)
+        {
+            ColCodeMap.Width = showDocked ? new GridLength(width) : new GridLength(0);
+            ColCodeMap.MinWidth = showDocked ? 110 : 0;
+            ColCodeMapSplitter.Width = showDocked ? new GridLength(4) : new GridLength(0);
+            BorderDockedCodeMap.Visibility = showDocked ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        if (MenuToggleCodeMap != null) MenuToggleCodeMap.IsChecked = isVisible;
+        if (BtnToolbarCodeMap != null) BtnToolbarCodeMap.IsChecked = isVisible;
+
+        SyncCodeMapWithActiveTab();
+    }
+
+    private void ToggleFloatingCodeMapWindow()
+    {
+        if (_floatingCodeMapWindow != null)
+        {
+            var win = _floatingCodeMapWindow;
+            _floatingCodeMapWindow = null;
+            try { win.Close(); } catch { }
+            SetCodeMapVisibility(true);
+            SetStatusMessage("Ventana CodeMap reacoplada al editor de código.");
+            return;
+        }
+
+        if (ColCodeMap.Width.Value > 80)
+        {
+            _settings.CodeMapWidth = ColCodeMap.Width.Value;
+        }
+
+        MainCodeMapPanel.DetachCurrentTab();
+        ColCodeMap.MinWidth = 0;
+        ColCodeMap.Width = new GridLength(0);
+        ColCodeMapSplitter.Width = new GridLength(0);
+        BorderDockedCodeMap.Visibility = Visibility.Collapsed;
+
+        var floatWin = new CodeMapWindow
+        {
+            Owner = this,
+            Left = Math.Max(40, Left + Width - 300),
+            Top = Math.Max(40, Top + 95),
+            Height = Math.Max(360, Height - 170)
+        };
+
+        floatWin.RequestRedock += () =>
+        {
+            if (_floatingCodeMapWindow == floatWin)
+            {
+                _floatingCodeMapWindow = null;
+                try { floatWin.Close(); } catch { }
+                SetCodeMapVisibility(true);
+                SetStatusMessage("Ventana CodeMap reacoplada al editor de código.");
+            }
+        };
+
+        floatWin.Closed += (_, _) =>
+        {
+            if (_floatingCodeMapWindow == floatWin)
+            {
+                _floatingCodeMapWindow = null;
+                SetCodeMapVisibility(false);
+            }
+        };
+
+        _floatingCodeMapWindow = floatWin;
+        MenuToggleCodeMap.IsChecked = true;
+        BtnToolbarCodeMap.IsChecked = true;
+        floatWin.Show();
+        SyncCodeMapWithActiveTab();
+        SetStatusMessage("Ventana CodeMap desacoplada en modo flotante.");
+    }
+
+    private void SyncCodeMapWithActiveTab()
+    {
+        if (_floatingCodeMapWindow != null)
+        {
+            MainCodeMapPanel.DetachCurrentTab();
+            _floatingCodeMapWindow.Panel.AttachToTab(ActiveTab);
+            _floatingCodeMapWindow.Title = ActiveTab != null
+                ? $"CodeMap — {ActiveTab.TitleWithoutExtension}"
+                : "CodeMap — Navegación Rápida de Código";
+        }
+        else if (_settings.ShowCodeMap && MainCodeMapPanel != null)
+        {
+            MainCodeMapPanel.AttachToTab(ActiveTab);
+        }
+        else
+        {
+            MainCodeMapPanel?.DetachCurrentTab();
+        }
     }
 
     private void MenuToggleStatusBar_Click(object sender, RoutedEventArgs e)
@@ -2764,6 +3706,14 @@ public partial class MainWindow : Window
         {
             MenuToggleToolbox.IsChecked = !MenuToggleToolbox.IsChecked;
             ColToolbox.Width = MenuToggleToolbox.IsChecked ? new GridLength(_settings.ToolboxWidth) : new GridLength(0);
+            e.Handled = true;
+            return;
+        }
+
+        // Ctrl+Alt+M: Mostrar / Ocultar Ventana CodeMap
+        if (e.Key == Key.M && (Keyboard.Modifiers & (ModifierKeys.Control | ModifierKeys.Alt)) == (ModifierKeys.Control | ModifierKeys.Alt))
+        {
+            SetCodeMapVisibility(!_settings.ShowCodeMap);
             e.Handled = true;
             return;
         }

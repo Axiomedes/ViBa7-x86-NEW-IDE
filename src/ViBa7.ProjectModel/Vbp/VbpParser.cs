@@ -283,6 +283,7 @@ public static class VbpParser
         if (parts.Length >= 3) refItem.Lcid = parts[2];
         if (parts.Length >= 4) refItem.FilePath = ResolvePath(projectDir, parts[3].Trim());
         if (parts.Length >= 5) refItem.Description = parts[4].Trim();
+        refItem.ContainingProject = project;
 
         project.References.Add(refItem);
     }

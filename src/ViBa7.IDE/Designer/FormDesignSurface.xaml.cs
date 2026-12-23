@@ -1294,16 +1294,20 @@ public partial class FormDesignSurface : UserControl
     {
         if (_selectedControls.Count == 0 || CurrentModel == null) return;
         var controlsToDelete = _selectedControls.ToList();
+        int beforeObjCount = CurrentModel.ObjectDeclarations.Count;
         foreach (var ctrl in controlsToDelete)
         {
             CurrentModel.RemoveControl(ctrl);
             ControlDeleted?.Invoke(ctrl);
         }
 
+        int prunedObjCount = Math.Max(0, beforeObjCount - CurrentModel.ObjectDeclarations.Count);
         ClearSelection();
         RefreshCanvas();
         ModelModified?.Invoke();
-        TxtDesignerStatus.Text = $"{controlsToDelete.Count} control(es) eliminado(s).";
+        TxtDesignerStatus.Text = prunedObjCount > 0
+            ? $"{controlsToDelete.Count} control(es) eliminado(s) ({prunedObjCount} referencia(s) Object limpiada(s) del formulario)."
+            : $"{controlsToDelete.Count} control(es) eliminado(s).";
     }
     #endregion
 

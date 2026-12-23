@@ -1,0 +1,15 @@
+<Window x:Class="ViBa7.IDE.Dialogs.CodeMapWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:editor="clr-namespace:ViBa7.IDE.Editor"
+        Title="CodeMap - Navegación Rápida de Código"
+        Icon="/Resources/ViBa7-x86.ico"
+        Width="240" Height="560"
+        MinWidth="150" MinHeight="240"
+        ShowInTaskbar="False"
+        WindowStyle="ToolWindow"
+        WindowStartupLocation="Manual">
+    <Grid>
+        <editor:CodeMapPanel x:Name="FloatingCodeMapPanel"/>
+    </Grid>
+</Window>

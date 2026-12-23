@@ -1414,4 +1414,198 @@
         </DrawingImage.Drawing>
     </DrawingImage>
 
+    <!-- ==================== 4. EXPLORADOR DE PROYECTOS Y CODEMAP ================== -->
+
+    <!-- Carpeta del Explorador (Folder) -->
+    <DrawingImage x:Key="Icon_Folder">
+        <DrawingImage.Drawing>
+            <DrawingGroup>
+                <GeometryDrawing Brush="#FFE699" Geometry="M 1,3.5 L 6,3.5 L 7.5,5 L 15,5 L 15,13.5 L 1,13.5 Z">
+                    <GeometryDrawing.Pen>
+                        <Pen Brush="#C58E17" Thickness="1" LineJoin="Round"/>
+                    </GeometryDrawing.Pen>
+                </GeometryDrawing>
+                <GeometryDrawing Brush="#FFF4CC" Geometry="M 1.5,6 L 14.5,6 L 14.5,13 L 1.5,13 Z"/>
+            </DrawingGroup>
+        </DrawingImage.Drawing>
+    </DrawingImage>
+
+    <!-- Proyecto VB6/ViBa7 (.vbp) -->
+    <DrawingImage x:Key="Icon_ProjectNode">
+        <DrawingImage.Drawing>
+            <DrawingGroup>
+                <GeometryDrawing Brush="#EBF3FC" Geometry="M 1.5,2 L 14.5,2 L 14.5,14 L 1.5,14 Z">
+                    <GeometryDrawing.Pen>
+                        <Pen Brush="#005A9E" Thickness="1.1"/>
+                    </GeometryDrawing.Pen>
+                </GeometryDrawing>
+                <GeometryDrawing Brush="#005A9E" Geometry="M 1.5,2 L 14.5,2 L 14.5,4.8 L 1.5,4.8 Z"/>
+                <GeometryDrawing Brush="#107C41" Geometry="M 3.5,7 L 7.5,7 L 7.5,11.5 L 3.5,11.5 Z"/>
+                <GeometryDrawing Brush="#2B579A" Geometry="M 9,7 L 12.5,7 M 9,9.2 L 12.5,9.2 M 9,11.5 L 11.5,11.5">
+                    <GeometryDrawing.Pen>
+                        <Pen Brush="#2B579A" Thickness="1.2"/>
+                    </GeometryDrawing.Pen>
+                </GeometryDrawing>
+            </DrawingGroup>
+        </DrawingImage.Drawing>
+    </DrawingImage>
+
+    <!-- Grupo de Proyectos (.vbg) -->
+    <DrawingImage x:Key="Icon_ProjectGroup">
+        <DrawingImage.Drawing>
+            <DrawingGroup>
+                <GeometryDrawing Brush="#F3EFFA" Geometry="M 1,2 L 12,2 L 12,11 L 1,11 Z">
+                    <GeometryDrawing.Pen>
+                        <Pen Brush="#5C2D91" Thickness="1"/>
+                    </GeometryDrawing.Pen>
+                </GeometryDrawing>
+                <GeometryDrawing Brush="#5C2D91" Geometry="M 1,2 L 12,2 L 12,4.2 L 1,4.2 Z"/>
+                <GeometryDrawing Brush="#FFFFFF" Geometry="M 4,5.5 L 15,5.5 L 15,14.5 L 4,14.5 Z">
+                    <GeometryDrawing.Pen>
+                        <Pen Brush="#005A9E" Thickness="1"/>
+                    </GeometryDrawing.Pen>
+                </GeometryDrawing>
+                <GeometryDrawing Brush="#005A9E" Geometry="M 4,5.5 L 15,5.5 L 15,7.7 L 4,7.7 Z"/>
+            </DrawingGroup>
+        </DrawingImage.Drawing>
+    </DrawingImage>
+
+    <!-- Componente ActiveX / OCX -->
+    <DrawingImage x:Key="Icon_ComponentOcx">
+        <DrawingImage.Drawing>
+            <DrawingGroup>
+                <GeometryDrawing Brush="#FFF5EB" Geometry="M 2,4.5 L 8,1.5 L 14,4.5 L 14,11.5 L 8,14.5 L 2,11.5 Z">
+                    <GeometryDrawing.Pen>
+                        <Pen Brush="#CA5010" Thickness="1" LineJoin="Round"/>
+                    </GeometryDrawing.Pen>
+                </GeometryDrawing>
+                <GeometryDrawing Brush="#F7B277" Geometry="M 8,1.5 L 14,4.5 L 8,7.5 L 2,4.5 Z"/>
+                <GeometryDrawing Brush="#E07A35" Geometry="M 8,7.5 L 14,4.5 L 14,11.5 L 8,14.5 Z"/>
+            </DrawingGroup>
+        </DrawingImage.Drawing>
+    </DrawingImage>
+
+    <!-- Referencia COM / Librería (.dll / .tlb) -->
+    <DrawingImage x:Key="Icon_ReferenceLib">
+        <DrawingImage.Drawing>
+            <DrawingGroup>
+                <!-- Eslabones / Biblioteca enlazada -->
+                <GeometryDrawing Brush="Transparent" Geometry="M 6.5,9.5 L 4.5,11.5 C 3.4,12.6 1.8,12.6 1.8,11 C 1.8,9.8 2.5,9.2 4,7.7 L 5.8,6">
+                    <GeometryDrawing.Pen>
+                        <Pen Brush="#005A9E" Thickness="1.5" StartLineCap="Round" EndLineCap="Round"/>
+                    </GeometryDrawing.Pen>
+                </GeometryDrawing>
+                <GeometryDrawing Brush="Transparent" Geometry="M 9.5,6.5 L 11.5,4.5 C 12.6,3.4 14.2,3.4 14.2,5 C 14.2,6.2 13.5,6.8 12,8.3 L 10.2,10">
+                    <GeometryDrawing.Pen>
+                        <Pen Brush="#107C41" Thickness="1.5" StartLineCap="Round" EndLineCap="Round"/>
+                    </GeometryDrawing.Pen>
+                </GeometryDrawing>
+                <GeometryDrawing Brush="Transparent" Geometry="M 6,10 L 10,6">
+                    <GeometryDrawing.Pen>
+                        <Pen Brush="#555555" Thickness="1.3" StartLineCap="Round" EndLineCap="Round"/>
+                    </GeometryDrawing.Pen>
+                </GeometryDrawing>
+            </DrawingGroup>
+        </DrawingImage.Drawing>
+    </DrawingImage>
+
+    <!-- Quitar / Eliminar Elemento del Proyecto -->
+    <DrawingImage x:Key="Icon_DeleteItem">
+        <DrawingImage.Drawing>
+            <DrawingGroup>
+                <GeometryDrawing Brush="#FDF2F2" Geometry="M 3.5,4.5 L 12.5,4.5 L 11.8,14.2 L 4.2,14.2 Z">
+                    <GeometryDrawing.Pen>
+                        <Pen Brush="#C42B1C" Thickness="1" LineJoin="Round"/>
+                    </GeometryDrawing.Pen>
+                </GeometryDrawing>
+                <GeometryDrawing Brush="Transparent" Geometry="M 2,4.5 L 14,4.5 M 6,4.5 L 6,2.3 L 10,2.3 L 10,4.5 M 6.5,7 L 6.5,12 M 9.5,7 L 9.5,12">
+                    <GeometryDrawing.Pen>
+                        <Pen Brush="#C42B1C" Thickness="1.1" StartLineCap="Round" EndLineCap="Round"/>
+                    </GeometryDrawing.Pen>
+                </GeometryDrawing>
+            </DrawingGroup>
+        </DrawingImage.Drawing>
+    </DrawingImage>
+
+    <!-- Expandir / Contraer Árbol -->
+    <DrawingImage x:Key="Icon_CollapseAll">
+        <DrawingImage.Drawing>
+            <DrawingGroup>
+                <GeometryDrawing Brush="#FFFFFF" Geometry="M 3,3 L 13,3 L 13,13 L 3,13 Z">
+                    <GeometryDrawing.Pen>
+                        <Pen Brush="#555555" Thickness="1"/>
+                    </GeometryDrawing.Pen>
+                </GeometryDrawing>
+                <GeometryDrawing Brush="Transparent" Geometry="M 5.5,8 L 10.5,8">
+                    <GeometryDrawing.Pen>
+                        <Pen Brush="#005A9E" Thickness="1.5" StartLineCap="Round" EndLineCap="Round"/>
+                    </GeometryDrawing.Pen>
+                </GeometryDrawing>
+            </DrawingGroup>
+        </DrawingImage.Drawing>
+    </DrawingImage>
+
+    <DrawingImage x:Key="Icon_ExpandAll">
+        <DrawingImage.Drawing>
+            <DrawingGroup>
+                <GeometryDrawing Brush="#FFFFFF" Geometry="M 3,3 L 13,3 L 13,13 L 3,13 Z">
+                    <GeometryDrawing.Pen>
+                        <Pen Brush="#555555" Thickness="1"/>
+                    </GeometryDrawing.Pen>
+                </GeometryDrawing>
+                <GeometryDrawing Brush="Transparent" Geometry="M 5.5,8 L 10.5,8 M 8,5.5 L 8,10.5">
+                    <GeometryDrawing.Pen>
+                        <Pen Brush="#005A9E" Thickness="1.5" StartLineCap="Round" EndLineCap="Round"/>
+                    </GeometryDrawing.Pen>
+                </GeometryDrawing>
+            </DrawingGroup>
+        </DrawingImage.Drawing>
+    </DrawingImage>
+
+    <!-- Miembro de Código (Sub / Function / Property) -->
+    <DrawingImage x:Key="Icon_CodeMember">
+        <DrawingImage.Drawing>
+            <DrawingGroup>
+                <GeometryDrawing Brush="#F3EFFA" Geometry="M 8,2 L 13.5,5.5 L 13.5,10.5 L 8,14 L 2.5,10.5 L 2.5,5.5 Z">
+                    <GeometryDrawing.Pen>
+                        <Pen Brush="#68217A" Thickness="1" LineJoin="Round"/>
+                    </GeometryDrawing.Pen>
+                </GeometryDrawing>
+                <GeometryDrawing Brush="#4068217A" Geometry="M 8,2 L 13.5,5.5 L 8,8.5 L 2.5,5.5 Z"/>
+            </DrawingGroup>
+        </DrawingImage.Drawing>
+    </DrawingImage>
+
+    <!-- Ventana CodeMap (Minimapa de Código Sincronizado) -->
+    <DrawingImage x:Key="Icon_CodeMap">
+        <DrawingImage.Drawing>
+            <DrawingGroup>
+                <!-- Marco general -->
+                <GeometryDrawing Brush="#FFFFFF" Geometry="M 1.5,1.5 L 14.5,1.5 L 14.5,14.5 L 1.5,14.5 Z">
+                    <GeometryDrawing.Pen>
+                        <Pen Brush="#4A607A" Thickness="1"/>
+                    </GeometryDrawing.Pen>
+                </GeometryDrawing>
+                <!-- Líneas de código izquierda -->
+                <GeometryDrawing Brush="Transparent" Geometry="M 3,4 L 7.5,4 M 3,6.5 L 6.5,6.5 M 3,9 L 8,9 M 3,11.5 L 6,11.5">
+                    <GeometryDrawing.Pen>
+                        <Pen Brush="#6E7E91" Thickness="1.1" StartLineCap="Round" EndLineCap="Round"/>
+                    </GeometryDrawing.Pen>
+                </GeometryDrawing>
+                <!-- Columna CodeMap derecha con lente de viewport activo -->
+                <GeometryDrawing Brush="#EEF4FB" Geometry="M 9.5,2 L 14,2 L 14,14 L 9.5,14 Z"/>
+                <GeometryDrawing Brush="#330078D4" Geometry="M 9.5,5 L 14,5 L 14,9.5 L 9.5,9.5 Z">
+                    <GeometryDrawing.Pen>
+                        <Pen Brush="#0078D4" Thickness="1"/>
+                    </GeometryDrawing.Pen>
+                </GeometryDrawing>
+                <GeometryDrawing Brush="Transparent" Geometry="M 10.5,3.5 L 13,3.5 M 10.5,6.5 L 13.2,6.5 M 10.5,8 L 12.5,8 M 10.5,11.5 L 13,11.5">
+                    <GeometryDrawing.Pen>
+                        <Pen Brush="#005A9E" Thickness="0.9" StartLineCap="Round" EndLineCap="Round"/>
+                    </GeometryDrawing.Pen>
+                </GeometryDrawing>
+            </DrawingGroup>
+        </DrawingImage.Drawing>
+    </DrawingImage>
+
 </ResourceDictionary>

@@ -366,6 +366,8 @@ public static class FormDesignSerializer
 
     private static List<string> CollectObjectDeclarations(FormDesignModel model)
     {
+        model.PruneUnusedObjectDeclarations();
+
         var result = new List<string>();
         foreach (var existing in model.ObjectDeclarations)
         {

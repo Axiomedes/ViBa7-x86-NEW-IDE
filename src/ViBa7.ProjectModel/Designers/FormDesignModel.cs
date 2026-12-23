@@ -156,16 +156,56 @@ public class FormDesignModel
     }
 
     /// <summary>
-    /// Elimina un control de la jerarquía (sea hijo directo del formulario o de un contenedor).
+    /// Elimina un control de la jerarquía (sea hijo directo del formulario o de un contenedor)
+    /// y depura automáticamente las referencias Object = ... huérfanas que ya no tengan instancias en el formulario.
     /// </summary>
     public bool RemoveControl(FormDesignerControl control)
     {
-        if (control.ParentControl != null)
+        bool removed = control.ParentControl != null
+            ? control.ParentControl.Children.Remove(control)
+            : Children.Remove(control);
+
+        if (removed)
         {
-            return control.ParentControl.Children.Remove(control);
+            PruneUnusedObjectDeclarations();
         }
 
-        return Children.Remove(control);
+        return removed;
+    }
+
+    /// <summary>
+    /// Elimina de <see cref="ObjectDeclarations"/> todas las directivas Object = ... cuyos controles
+    /// ya no tienen ninguna instancia presente en este formulario.
+    /// </summary>
+    public int PruneUnusedObjectDeclarations()
+    {
+        if (ObjectDeclarations.Count == 0)
+        {
+            return 0;
+        }
+
+        var activeExternalTypes = GetAllControls()
+            .Where(c => !c.IsIntrinsic)
+            .Select(c => c.TypeName)
+            .ToList();
+
+        string? formDir = !string.IsNullOrWhiteSpace(SourceFilePath)
+            ? System.IO.Path.GetDirectoryName(SourceFilePath)
+            : null;
+
+        var filtered = IntelliSense.VbControlMemberCatalog.FilterUsedObjectDeclarations(
+            ObjectDeclarations,
+            activeExternalTypes,
+            formDir);
+
+        int removedCount = ObjectDeclarations.Count - filtered.Count;
+        if (removedCount > 0)
+        {
+            ObjectDeclarations.Clear();
+            ObjectDeclarations.AddRange(filtered);
+        }
+
+        return removedCount;
     }
 
     /// <summary>
